@@ -1,0 +1,11 @@
+schemaVersion: 1
+components:
+  clawbus:
+    repository: https://github.com/stevenvo780/clawbus
+    commit: 1a899191922b8233ab821424f650ee2112347890
+  ultimate-terminal:
+    repository: https://github.com/stevenvo780/ultimate-terminal
+    workerRelease: worker-v1.0.0
+  zeus:
+    enabled: false
+    note: Optional local DAG/TUI orchestrator; not required by the remote MVP.
