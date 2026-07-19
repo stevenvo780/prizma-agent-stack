@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Public control surface for the Prizma multi-agent stack">
+  <meta name="description" content="Optional public mirror for the Prizma multi-agent stack">
   <title>Prizma Agent Stack</title>
   <style>
     :root {
@@ -101,13 +101,13 @@
       </article>
       <article class="card commands">
         <h2>Durable-host commands</h2>
-        <pre>agentctl validate specs/demo/alpha.yaml
-agentctl --dry-run spawn specs/demo/alpha.yaml
-prizma-agent-smoke
+        <pre>ops/prizma-stack apply
+prizma-fleet --base-dir .runtime list
+prizma-fleet --base-dir .runtime doctor
+ops/prizma-stack probe
 
-# full Linux Docker path
-prizma-agent-docker-smoke \
-  --image prizma-agent-stack-demo:local</pre>
+# authenticated remote terminal
+prizma-terminal --host user@vps list</pre>
         <p>The public API never executes these commands.</p>
       </article>
     </section>

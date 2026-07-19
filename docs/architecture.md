@@ -4,7 +4,9 @@
 
 | Component | Owns | Does not own |
 |---|---|---|
-| `prizma-terminal` | Operator-side SSH invocation, remote runtime discovery and shell attachment | Docker scheduling, secret custody, public web hosting |
+| `ops/prizma-stack` | Source-fingerprinted broker image, Docker network, golden-path bootstrap and communication probe | Provider credentials, public hosting, multi-host scheduling |
+| `prizma-fleet` | Directory apply/stop, durable desired state, aggregate doctor, inventory, logs and restart | Pruning by default, distributed locks, transactional rollback |
+| `prizma-terminal` | Operator-side SSH invocation, runtime discovery, one-shot shells and persistent tmux sessions | Docker scheduling, secret custody, public web hosting |
 | Ultimate Terminal | Browser terminal UI, Nexus relay, Worker-to-PTY transport | Delegation policy, workflow scheduling, container creation |
 | Clawbus | Agent aliases, rooms, delivery, presence and delegation messages | Shell access, container lifecycle, provider credential custody |
 | `agentctl` | Spec validation, deterministic runtime naming, render, spawn, status, doctor and stop | Provider selection, billing, terminal rendering |
@@ -23,6 +25,7 @@ sequenceDiagram
     actor Operator
     participant T as prizma-terminal
     participant S as VPS SSH
+    participant F as prizma-fleet
     participant A as agentctl
     participant D as Docker
     participant R as Agent runtime
@@ -30,13 +33,14 @@ sequenceDiagram
     participant W as Ultimate Terminal Worker
     participant N as Nexus / Client
 
-    Operator->>T: --host user@vps list / shell tenant/agent
+    Operator->>T: list / shell / sessions / fleet
     T->>S: authenticated SSH request
     S->>D: remote prizma-terminal list / exec
     Operator->>S: administrative SSH session
-    S->>A: validate spec on VPS
+    S->>F: apply specs/
+    F->>F: validate all + acquire host lock
+    F->>A: reconcile each desired spec
     A->>A: schema + safety checks
-    S->>A: spawn spec
     A->>D: deterministic container request
     D-->>A: runtime started
     R->>B: HELLO identity handshake
@@ -45,7 +49,7 @@ sequenceDiagram
     N->>W: input / resize
     W->>R: PTY input
     R->>B: message / delegation status
-    S->>A: status / doctor / stop
+    S->>F: list / doctor / logs / restart
 ```
 
 The SSH terminal path, Ultimate Terminal and Clawbus are parallel interfaces
@@ -61,7 +65,9 @@ heartbeat paths and secret-file sources in a spec must therefore exist on the
 VPS filesystem. Running `agentctl` on a workstation against a remote Docker
 socket would resolve those paths on the wrong host and weakens the SSH
 authority boundary. The supported flow runs `agentctl` and terminal remote
-commands on the VPS, beside its Docker daemon.
+commands on the VPS, beside its Docker daemon. `prizma-fleet` serializes host
+operations with `flock` and persists the operator's intended desired state
+under `BASE/.fleet/desired.json`.
 
 ## Public contract
 
@@ -85,7 +91,9 @@ Clawbus integrations (`CLAWBUS_AGENT`, `CLAWBUS_ROOM`, and
 `/agent/workspace` as its working directory. A desired-state fingerprint is
 stored as a Docker label so `spawn` can reconcile drift instead of silently
 reusing stale configuration. Reconciliation requires the operator's explicit
-`--replace` flag.
+`--replace` flag. `doctor.heartbeat` is part of that fingerprint; `agentctl`
+injects the managed heartbeat path and interval into compatible runtimes and
+also reports Docker health, OOM state and restart count.
 
 Secret names map to uppercase environment names (`clawbus-auth` becomes
 `CLAWBUS_AUTH`). `agentctl` mounts the source read-only, exposes a parallel
@@ -96,10 +104,12 @@ Because that wrapper becomes the container entrypoint, a secret-bearing spec's
 `runtime.command` must name the complete executable rather than relying on the
 image's original `ENTRYPOINT`.
 
-The Docker smoke is the executable integration boundary: it builds the demo
-runtime, starts a host broker, mounts an ephemeral Clawbus auth file, deploys
-three containers with `agentctl`, and observes the `alpha → beta → alpha` route
-from an independent controller.
+The deployed golden path is the executable integration boundary:
+`ops/prizma-stack apply` builds the source-fingerprinted stack runtime, creates
+the labeled bridge network, starts a persistent broker, applies the three real demo
+participants through `prizma-fleet` and observes `alpha → beta → alpha` plus a
+direct `gamma → probe` response from an independent probe. The isolated Docker
+smoke remains as a credential-file bridge test.
 
 ## Optional Vercel boundary
 
@@ -112,12 +122,12 @@ the Vercel CLI; no Git provider integration is required.
 
 ## Deployment boundary
 
-This repository deliberately contains no invented Docker Compose topology.
-The expected topology is one VPS with SSH, `agentctl`, the Docker daemon and
-the selected Clawbus/Nexus processes. `agentctl` is the lifecycle entrypoint.
-Ultimate Terminal and Clawbus are independently deployed dependencies pinned
-by `versions.lock.yaml`; their operational manifests and release processes
-remain in their own repositories.
+The repository owns a Docker-native single-VPS topology under `ops/`; it does
+not depend on the Compose plugin. Docker's `unless-stopped` policy supervises
+the broker and agents across daemon restarts, while bind mounts keep the broker
+registry and agent state on the VPS. The image, network, broker and demo room
+names are fixed public golden-path contracts. Ultimate Terminal Nexus/Workers
+remain optional external components pinned by `versions.lock.yaml`.
 
 See [remote terminal operations](remote-terminal.md) for SSH identities,
 installation order and the manual end-to-end smoke.

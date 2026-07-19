@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shlex
 import subprocess
@@ -10,11 +11,28 @@ import sys
 from typing import Any, Callable, Sequence, TextIO
 
 from prizma_agent_stack.agentctl import NAME_RE, STACK_LABEL
+from prizma_agent_stack import fleetctl
 
 
 TENANT_LABEL = "io.prizma.tenant"
 AGENT_LABEL = "io.prizma.agent"
 STACK_VALUE = "agent-stack"
+TMUX_SOCKET = "prizma-agent-stack"
+TMUX_SESSION_PREFIX = "prizma-"
+# Metadata values are restricted to names, targets and hex IDs, so a printable
+# delimiter is unambiguous. tmux escapes control characters in format strings.
+TMUX_RECORD_SEPARATOR = "|"
+TMUX_RECORD_FORMAT = TMUX_RECORD_SEPARATOR.join((
+    "#{session_name}",
+    "#{@prizma_stack}",
+    "#{@prizma_target}",
+    "#{@prizma_name}",
+    "#{@prizma_container_id}",
+    "#{session_attached}",
+    "#{session_windows}",
+    "#{session_created}",
+))
+REMOTE_ACTIONS = frozenset({"list", "shell", "sessions", "new", "attach", "kill", "fleet"})
 CaptureRunner = Callable[..., subprocess.CompletedProcess[str]]
 SessionRunner = Callable[[Sequence[str]], int]
 
@@ -61,6 +79,200 @@ def parse_target(value: str) -> tuple[str, str]:
     if not NAME_RE.fullmatch(tenant) or not NAME_RE.fullmatch(agent):
         raise TerminalError(f"target names must match {NAME_RE.pattern}")
     return tenant, agent
+
+
+def parse_session_name(value: str) -> str:
+    if not NAME_RE.fullmatch(value):
+        raise TerminalError(f"session name must match {NAME_RE.pattern}")
+    return value
+
+
+def tmux_session_id(target: str, name: str) -> str:
+    """Return an opaque, deterministic tmux name without delimiter ambiguity."""
+    tenant, agent = parse_target(target)
+    checked_name = parse_session_name(name)
+    identity = f"{tenant}\0{agent}\0{checked_name}".encode()
+    return TMUX_SESSION_PREFIX + hashlib.sha256(identity).hexdigest()[:24]
+
+
+def _tmux_argv(*args: str) -> list[str]:
+    return ["tmux", "-L", TMUX_SOCKET, *args]
+
+
+def _tmux_missing(result: subprocess.CompletedProcess[str]) -> bool:
+    if result.returncode != 1:
+        return False
+    stderr = result.stderr.lower()
+    return any(marker in stderr for marker in (
+        "no server running",
+        "no sessions",
+        "can't find session",
+        "can't find pane",
+        "failed to connect to server",
+        "error connecting to",
+    ))
+
+
+def _parse_tmux_record(line: str) -> dict[str, Any] | None:
+    fields = line.split(TMUX_RECORD_SEPARATOR)
+    if len(fields) != 8:
+        return None
+    session_id, stack, target, name, container_id, attached, windows, created = fields
+    if stack != STACK_VALUE:
+        return None
+    try:
+        expected_id = tmux_session_id(target, name)
+        attached_count = int(attached)
+        window_count = int(windows)
+        created_at = int(created)
+    except (TerminalError, ValueError):
+        return None
+    if session_id != expected_id or not container_id:
+        return None
+    return {
+        "id": session_id,
+        "target": target,
+        "name": name,
+        "containerId": container_id,
+        "shortContainerId": container_id[:12],
+        "attached": attached_count,
+        "windows": window_count,
+        "createdAt": created_at,
+    }
+
+
+def list_terminal_sessions(
+    target: str | None = None,
+    runner: CaptureRunner = _capture,
+) -> list[dict[str, Any]]:
+    checked_target = None
+    if target is not None:
+        tenant, agent = parse_target(target)
+        checked_target = f"{tenant}/{agent}"
+    result = runner(_tmux_argv("list-sessions", "-F", TMUX_RECORD_FORMAT), check=False)
+    if result.returncode != 0:
+        if _tmux_missing(result):
+            return []
+        raise TerminalError(result.stderr.strip() or "tmux list-sessions failed")
+    sessions = []
+    for line in result.stdout.splitlines():
+        record = _parse_tmux_record(line)
+        if record is not None and (checked_target is None or record["target"] == checked_target):
+            sessions.append(record)
+    return sorted(sessions, key=lambda item: (item["target"], item["name"], item["id"]))
+
+
+def _find_terminal_session(
+    target: str,
+    name: str,
+    runner: CaptureRunner = _capture,
+) -> dict[str, Any]:
+    session_id = tmux_session_id(target, name)
+    result = runner(
+        _tmux_argv("display-message", "-p", "-t", session_id, TMUX_RECORD_FORMAT),
+        check=False,
+    )
+    if result.returncode != 0:
+        if _tmux_missing(result):
+            raise TerminalError(f"terminal session not found: {target}/{name}")
+        raise TerminalError(result.stderr.strip() or "tmux display-message failed")
+    record = _parse_tmux_record(result.stdout.strip())
+    if record is None or record["target"] != target or record["name"] != name:
+        raise TerminalError(f"terminal session is not owned by Prizma: {target}/{name}")
+    return record
+
+
+def create_terminal_session(
+    target: str,
+    name: str,
+    command: Sequence[str],
+    *,
+    user: str | None = None,
+    workdir: str | None = None,
+    runner: CaptureRunner = _capture,
+) -> dict[str, Any]:
+    resolved = resolve_target(target, runner)
+    checked_target = f"{resolved['tenant']}/{resolved['agent']}"
+    checked_name = parse_session_name(name)
+    session_id = tmux_session_id(checked_target, checked_name)
+
+    probe = runner(
+        _tmux_argv("display-message", "-p", "-t", session_id, TMUX_RECORD_FORMAT),
+        check=False,
+    )
+    if probe.returncode == 0:
+        existing = _parse_tmux_record(probe.stdout.strip())
+        if existing is None:
+            raise TerminalError(f"tmux session name collision is not Prizma-owned: {session_id}")
+        raise TerminalError(f"terminal session already exists: {checked_target}/{checked_name}")
+    if not _tmux_missing(probe):
+        raise TerminalError(probe.stderr.strip() or "tmux session probe failed")
+
+    created = runner(
+        _tmux_argv("new-session", "-d", "-s", session_id, "--", "sleep", "60"),
+        check=False,
+    )
+    if created.returncode != 0:
+        raise TerminalError(created.stderr.strip() or "tmux new-session failed")
+
+    try:
+        metadata = {
+            "@prizma_stack": STACK_VALUE,
+            "@prizma_target": checked_target,
+            "@prizma_name": checked_name,
+            "@prizma_container_id": resolved["id"],
+        }
+        for option, value in metadata.items():
+            tagged = runner(
+                _tmux_argv("set-option", "-t", session_id, option, value),
+                check=False,
+            )
+            if tagged.returncode != 0:
+                raise TerminalError(tagged.stderr.strip() or "tmux metadata setup failed")
+
+        exec_argv = docker_exec_argv(
+            resolved["id"],
+            command,
+            tty=True,
+            user=user,
+            workdir=workdir,
+        )
+        started = runner(
+            _tmux_argv(
+                "respawn-pane", "-k", "-t", f"{session_id}:0.0", "--", *exec_argv
+            ),
+            check=False,
+        )
+        if started.returncode != 0:
+            raise TerminalError(started.stderr.strip() or "tmux respawn-pane failed")
+        return {
+            "id": session_id,
+            "target": checked_target,
+            "name": checked_name,
+            "containerId": resolved["id"],
+            "shortContainerId": resolved["shortId"],
+            "attached": 0,
+        }
+    except (TerminalError, OSError):
+        runner(_tmux_argv("kill-session", "-t", session_id), check=False)
+        raise
+
+
+def attach_terminal_session_argv(target: str, name: str, runner: CaptureRunner = _capture) -> list[str]:
+    record = _find_terminal_session(target, name, runner)
+    return _tmux_argv("attach-session", "-t", record["id"])
+
+
+def kill_terminal_session(
+    target: str,
+    name: str,
+    runner: CaptureRunner = _capture,
+) -> dict[str, Any]:
+    record = _find_terminal_session(target, name, runner)
+    result = runner(_tmux_argv("kill-session", "-t", record["id"]), check=False)
+    if result.returncode != 0:
+        raise TerminalError(result.stderr.strip() or "tmux kill-session failed")
+    return {"id": record["id"], "target": record["target"], "name": record["name"], "killed": True}
 
 
 def _parse_inspect_line(line: str) -> dict[str, Any]:
@@ -208,24 +420,92 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=_bounded_port, help="OpenSSH destination port")
     parser.add_argument("--identity-file", help="private key path passed directly to OpenSSH")
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("list", help="list Prizma-managed agent containers as JSON")
-    shell = sub.add_parser("shell", help="open a command or shell inside TENANT/AGENT")
+    sub.add_parser(
+        "list", help="list Prizma-managed agent containers as JSON", allow_abbrev=False
+    )
+    shell = sub.add_parser(
+        "shell", help="open a command or shell inside TENANT/AGENT", allow_abbrev=False
+    )
     shell.add_argument("target")
     shell.add_argument("--user", help="container user passed to docker exec")
     shell.add_argument("--workdir", help="absolute working directory inside the container")
+    sessions = sub.add_parser(
+        "sessions", help="list persistent Prizma terminal sessions as JSON", allow_abbrev=False
+    )
+    sessions.add_argument("target", nargs="?", help="optional TENANT/AGENT filter")
+    new = sub.add_parser(
+        "new", help="create a detached persistent terminal session", allow_abbrev=False
+    )
+    new.add_argument("target")
+    new.add_argument("name")
+    new.add_argument("--user", help="container user passed to docker exec")
+    new.add_argument("--workdir", help="absolute working directory inside the container")
+    for action, help_text in (
+        ("attach", "attach to a persistent terminal session"),
+        ("kill", "terminate a persistent terminal session"),
+    ):
+        item = sub.add_parser(action, help=help_text, allow_abbrev=False)
+        item.add_argument("target")
+        item.add_argument("name")
+    fleet = sub.add_parser(
+        "fleet", help="run an allowlisted fleet lifecycle operation", allow_abbrev=False
+    )
+    fleet.add_argument("--base-dir")
+    fleet_sub = fleet.add_subparsers(dest="fleet_action", required=True)
+    fleet_apply = fleet_sub.add_parser("apply", allow_abbrev=False)
+    fleet_apply.add_argument("spec_dir")
+    fleet_apply.add_argument("--replace", action="store_true")
+    fleet_sub.add_parser("list", allow_abbrev=False)
+    fleet_sub.add_parser("doctor", allow_abbrev=False)
+    fleet_stop = fleet_sub.add_parser("stop", allow_abbrev=False)
+    fleet_stop.add_argument("spec_dir", nargs="?")
+    fleet_logs = fleet_sub.add_parser("logs", allow_abbrev=False)
+    fleet_logs.add_argument("target")
+    fleet_logs.add_argument("--tail", type=int, default=200)
+    fleet_restart = fleet_sub.add_parser("restart", allow_abbrev=False)
+    fleet_restart.add_argument("target")
+    fleet_restart.add_argument("--timeout", type=int, default=10)
     return parser
+
+
+def _fleet_argv(args: argparse.Namespace) -> list[str]:
+    argv: list[str] = []
+    if args.base_dir is not None:
+        argv.extend(("--base-dir", args.base_dir))
+    argv.append(args.fleet_action)
+    if args.fleet_action == "apply":
+        argv.append(args.spec_dir)
+        if args.replace:
+            argv.append("--replace")
+    elif args.fleet_action == "stop":
+        if args.spec_dir is not None:
+            argv.append(args.spec_dir)
+    elif args.fleet_action == "logs":
+        argv.extend((args.target, "--tail", str(args.tail)))
+    elif args.fleet_action == "restart":
+        argv.extend((args.target, "--timeout", str(args.timeout)))
+    return argv
 
 
 def _inner_argv(args: argparse.Namespace, command: Sequence[str]) -> list[str]:
     inner = ["prizma-terminal", args.action]
-    if args.action == "shell":
+    if args.action in {"shell", "new"}:
         inner.append(args.target)
+        if args.action == "new":
+            inner.append(args.name)
         if args.user is not None:
             inner.extend(("--user", args.user))
         if args.workdir is not None:
             inner.extend(("--workdir", args.workdir))
         if command:
             inner.extend(("--", *command))
+    elif args.action == "sessions":
+        if args.target is not None:
+            inner.append(args.target)
+    elif args.action in {"attach", "kill"}:
+        inner.extend((args.target, args.name))
+    elif args.action == "fleet":
+        inner.extend(_fleet_argv(args))
     return inner
 
 
@@ -248,16 +528,19 @@ def main(
             control_argv = raw_argv
             command = []
         args = build_parser().parse_args(control_argv)
-        if command and args.action != "shell":
-            raise TerminalError("only shell accepts a command after --")
+        if command and args.action not in {"shell", "new"}:
+            raise TerminalError("only shell and new accept a command after --")
         local_tty = bool(stdin.isatty() and stdout.isatty())
+
+        if args.action == "attach" and not local_tty:
+            raise TerminalError("attach requires terminal input and output")
 
         if args.host is not None:
             inner = _inner_argv(args, command)
             ssh_argv = remote_argv(
                 args.host,
                 inner,
-                tty=local_tty if args.action == "shell" else False,
+                tty=local_tty if args.action in {"shell", "attach"} else False,
                 port=args.port,
                 identity_file=args.identity_file,
             )
@@ -265,8 +548,48 @@ def main(
         if args.port is not None or args.identity_file is not None:
             raise TerminalError("--port and --identity-file require --host")
 
+        if args.action == "fleet":
+            return fleetctl.main(
+                _fleet_argv(args),
+                runner=runner,
+                stdout=stdout,
+                stderr=stderr,
+            )
+
         if args.action == "list":
             json.dump({"ok": True, "agents": list_managed(runner)}, stdout, indent=2, sort_keys=True)
+            stdout.write("\n")
+            return 0
+
+        if args.action == "sessions":
+            json.dump(
+                {"ok": True, "sessions": list_terminal_sessions(args.target, runner)},
+                stdout,
+                indent=2,
+                sort_keys=True,
+            )
+            stdout.write("\n")
+            return 0
+
+        if args.action == "new":
+            record = create_terminal_session(
+                args.target,
+                args.name,
+                command,
+                user=args.user,
+                workdir=args.workdir,
+                runner=runner,
+            )
+            json.dump({"ok": True, "session": record}, stdout, indent=2, sort_keys=True)
+            stdout.write("\n")
+            return 0
+
+        if args.action == "attach":
+            return session_runner(attach_terminal_session_argv(args.target, args.name, runner))
+
+        if args.action == "kill":
+            record = kill_terminal_session(args.target, args.name, runner)
+            json.dump({"ok": True, "session": record}, stdout, indent=2, sort_keys=True)
             stdout.write("\n")
             return 0
 

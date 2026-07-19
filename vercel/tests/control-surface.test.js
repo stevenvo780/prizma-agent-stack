@@ -50,3 +50,19 @@ test("validate rejects identity drift and secret-bearing payloads", () => {
   assert.ok(res.body.errors.some(item => item.includes("bus.alias")));
   assert.ok(res.body.errors.some(item => item.includes("secrets")));
 });
+
+test("public validation rejects structures that agentctl rejects", () => {
+  const invalid = structuredClone(demoSpecs[0]);
+  invalid.runtime.privileged = true;
+  invalid.runtime.env.NUMERIC = 42;
+  invalid.ultimateTerminal = {enabled: true};
+  invalid.doctor = {heartbeat: {path: "relative", maxAgeSeconds: 0}};
+
+  const errors = validatePublicSpec(invalid).join(" ");
+  assert.match(errors, /runtime has unsupported field: privileged/);
+  assert.match(errors, /runtime.env.NUMERIC must be a string/);
+  assert.match(errors, /workerName is required/);
+  assert.match(errors, /nexusUrl is required/);
+  assert.match(errors, /heartbeat.path must be absolute/);
+  assert.match(errors, /maxAgeSeconds must be between/);
+});

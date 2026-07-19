@@ -26,11 +26,14 @@ ADAPTERS = frozenset({"exec", "claude", "codex", "openclaw"})
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 STACK_LABEL = "io.prizma.stack"
 FINGERPRINT_LABEL = "io.prizma.spec-sha256"
+BASE_ID_LABEL = "io.prizma.base-id"
 RESERVED_ENV = frozenset({
     "HOME",
     "PRIZMA_AGENT",
     "PRIZMA_TENANT",
     "PRIZMA_RUNTIME_ADAPTER",
+    "PRIZMA_HEARTBEAT_PATH",
+    "PRIZMA_HEARTBEAT_SECONDS",
     "CLAWBUS_AGENT",
     "CLAWBUS_ALIAS",
     "CLAWBUS_ROOM",
@@ -246,6 +249,10 @@ def runtime_paths(ctx: Context, spec: dict[str, Any]) -> dict[str, Path]:
     return {name: root / name for name in ("home", "workspace", "state", "logs")}
 
 
+def base_id(base_dir: Path) -> str:
+    return hashlib.sha256(str(base_dir.expanduser().resolve()).encode("utf-8")).hexdigest()[:16]
+
+
 def _secret_env_name(name: str) -> str:
     return "PRIZMA_SECRET_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper() + "_FILE"
 
@@ -272,13 +279,21 @@ def render_plan(ctx: Context, spec: dict[str, Any], *, check_secrets: bool = Fal
     if ultimate.get("enabled"):
         env["NEXUS_URL"] = ultimate["nexusUrl"]
         env["WORKER_NAME"] = ultimate["workerName"]
+    heartbeat = spec["doctor"].get("heartbeat")
+    if heartbeat:
+        env["PRIZMA_HEARTBEAT_PATH"] = heartbeat["path"]
+        env["PRIZMA_HEARTBEAT_SECONDS"] = str(
+            max(1, min(30, heartbeat["maxAgeSeconds"] // 3))
+        )
 
     desired = {
         "schemaVersion": 1,
+        "baseId": base_id(ctx.base_dir),
         "identity": {"tenant": spec["tenant"], "agent": spec["agent"]},
         "runtime": spec["runtime"],
         "bus": spec["bus"],
         "ultimateTerminal": spec["ultimateTerminal"],
+        "doctor": spec["doctor"],
         "paths": {key: str(value) for key, value in paths.items()},
         "secrets": dict(spec["secrets"]),
         "environment": env,
@@ -293,6 +308,7 @@ def render_plan(ctx: Context, spec: dict[str, Any], *, check_secrets: bool = Fal
         "--workdir", "/agent/workspace",
         "--label", f"{STACK_LABEL}=agent-stack",
         "--label", f"{FINGERPRINT_LABEL}={fingerprint}",
+        "--label", f"{BASE_ID_LABEL}={base_id(ctx.base_dir)}",
         "--label", f"io.prizma.tenant={spec['tenant']}",
         "--label", f"io.prizma.agent={spec['agent']}",
     ]
@@ -346,6 +362,10 @@ def _run(argv: Sequence[str], *, check: bool = False) -> subprocess.CompletedPro
 def inspect_state(name: str, runner: Runner = _run) -> dict[str, Any]:
     result = runner(["docker", "inspect", "--format", "{{json .}}", name], check=False)
     if result.returncode != 0:
+        error = result.stderr.strip()
+        missing_markers = ("missing", "no such object", "no such container")
+        if error and not any(marker in error.lower() for marker in missing_markers):
+            raise RuntimeError(error)
         return {
             "name": name,
             "exists": False,
@@ -355,7 +375,11 @@ def inspect_state(name: str, runner: Runner = _run) -> dict[str, Any]:
             "exitCode": 0,
             "startedAt": None,
             "image": None,
+            "imageId": None,
             "labels": {},
+            "health": None,
+            "oomKilled": False,
+            "restartCount": 0,
         }
     try:
         inspected = json.loads(result.stdout.strip())
@@ -377,7 +401,15 @@ def inspect_state(name: str, runner: Runner = _run) -> dict[str, Any]:
         "exitCode": int(state.get("ExitCode", 0) or 0),
         "startedAt": state.get("StartedAt"),
         "image": config.get("Image") if isinstance(config, dict) else None,
+        "imageId": inspected.get("Image") if isinstance(inspected.get("Image"), str) else None,
         "labels": labels,
+        "health": (
+            state.get("Health", {}).get("Status")
+            if isinstance(state.get("Health"), dict)
+            else None
+        ),
+        "oomKilled": bool(state.get("OOMKilled")),
+        "restartCount": int(inspected.get("RestartCount", 0) or 0),
     }
 
 
@@ -394,13 +426,29 @@ def spawn(ctx: Context, spec: dict[str, Any], runner: Runner = _run) -> dict[str
             raise RuntimeError(
                 f"refusing to manage existing container {plan['containerName']} without {STACK_LABEL}=agent-stack"
             )
-        if labels.get(FINGERPRINT_LABEL) != plan["specFingerprint"]:
+        if labels.get(BASE_ID_LABEL) != base_id(ctx.base_dir):
+            raise RuntimeError(
+                f"refusing to manage existing container {plan['containerName']} "
+                "owned by another base directory"
+            )
+        desired_image = runner(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", spec["runtime"]["image"]],
+            check=False,
+        )
+        desired_image_id = desired_image.stdout.strip() if desired_image.returncode == 0 else None
+        image_drift = bool(
+            desired_image_id
+            and current.get("imageId")
+            and desired_image_id != current["imageId"]
+        )
+        fingerprint_drift = labels.get(FINGERPRINT_LABEL) != plan["specFingerprint"]
+        if fingerprint_drift or image_drift:
             if not ctx.replace:
                 raise RuntimeError(
-                    f"spec drift detected for {plan['containerName']}; rerun spawn with --replace to recreate it"
+                    f"spec or image drift detected for {plan['containerName']}; "
+                    "rerun spawn with --replace to recreate it"
                 )
-            available = runner(["docker", "image", "inspect", spec["runtime"]["image"]], check=False)
-            if available.returncode != 0:
+            if desired_image.returncode != 0:
                 pulled = runner(["docker", "pull", spec["runtime"]["image"]], check=False)
                 if pulled.returncode != 0:
                     raise RuntimeError(pulled.stderr.strip() or "docker pull failed before replacing the container")
@@ -418,6 +466,10 @@ def spawn(ctx: Context, spec: dict[str, Any], runner: Runner = _run) -> dict[str
             return {
                 "changed": True,
                 "action": "replaced",
+                "drift": {
+                    "spec": fingerprint_drift,
+                    "image": image_drift,
+                },
                 "containerId": result.stdout.strip(),
                 **reconciled,
             }
@@ -447,6 +499,16 @@ def doctor(ctx: Context, spec: dict[str, Any], runner: Runner = _run) -> dict[st
     plan = render_plan(ctx, spec)
     state = inspect_state(container_name(spec), runner)
     checks: dict[str, Any] = {"container": {"ok": state["running"], "status": state["status"]}}
+    if state.get("health") is not None:
+        checks["dockerHealth"] = {
+            "ok": state["health"] == "healthy",
+            "status": state["health"],
+        }
+    checks["runtimeStability"] = {
+        "ok": not state.get("oomKilled", False),
+        "oomKilled": state.get("oomKilled", False),
+        "restartCount": state.get("restartCount", 0),
+    }
     checks["managed"] = {
         "ok": state["exists"] and state["labels"].get(STACK_LABEL) == "agent-stack"
     }
@@ -477,7 +539,13 @@ def doctor(ctx: Context, spec: dict[str, Any], runner: Runner = _run) -> dict[st
     return {"ok": ok, "name": state["name"], "checks": checks}
 
 
-def stop(spec: dict[str, Any], *, dry_run: bool = False, runner: Runner = _run) -> dict[str, Any]:
+def stop(
+    spec: dict[str, Any],
+    *,
+    dry_run: bool = False,
+    runner: Runner = _run,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
     name = container_name(spec)
     if dry_run:
         return {"changed": False, "dryRun": True, "name": name, "command": f"docker stop {shlex.quote(name)}"}
@@ -486,6 +554,8 @@ def stop(spec: dict[str, Any], *, dry_run: bool = False, runner: Runner = _run) 
         return {"changed": False, "action": "already-stopped", **state}
     if state["labels"].get(STACK_LABEL) != "agent-stack":
         raise RuntimeError(f"refusing to stop unmanaged container {name}")
+    if base_dir is not None and state["labels"].get(BASE_ID_LABEL) != base_id(base_dir):
+        raise RuntimeError(f"refusing to stop container {name} owned by another base directory")
     if not state["running"]:
         return {"changed": False, "action": "already-stopped", **state}
     result = runner(["docker", "stop", name], check=False)
@@ -553,7 +623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print(result, fmt)
             return 0 if result["ok"] else 1
         else:
-            result = stop(spec, dry_run=ctx.dry_run)
+            result = stop(spec, dry_run=ctx.dry_run, base_dir=ctx.base_dir)
         _print(result, fmt)
         return 0
     except (SpecError, RuntimeError, OSError) as exc:

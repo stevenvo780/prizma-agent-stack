@@ -53,7 +53,7 @@ a TTY.
 1. Provision a dedicated Unix account for the fleet. Give only that account
    ownership of the repository checkout, runtime base directory, agent
    workspaces and secret source files.
-2. Install Python 3.12, Git and Docker using the VPS operating system's trusted
+2. Install Python 3.12, Git, Docker and tmux using the VPS operating system's trusted
    package path. Prefer rootless Docker for the dedicated account. Membership
    in a rootful Docker group is normally equivalent to host-root authority.
 3. Log in as the dedicated account and install this package:
@@ -66,7 +66,9 @@ a TTY.
    python -m pip install -e '.[dev]'
    docker version
    agentctl --help
+   prizma-fleet --help
    prizma-terminal --help
+   tmux -V
    ```
 
    The remote client invokes `prizma-terminal` by name. Install its console
@@ -78,10 +80,9 @@ a TTY.
    ssh user@vps 'command -v prizma-terminal && prizma-terminal --help'
    ```
 
-4. Install and supervise the pinned Clawbus broker and, if browser PTYs are
-   required, the pinned Nexus/Worker components according to their upstream
-   release instructions. Keep them on the VPS/trusted network unless their
-   authentication and network policy have been explicitly hardened.
+4. Run `ops/prizma-stack apply` to build and supervise the pinned Clawbus
+   broker, shared network and demo fleet. If browser PTYs are required, install
+   the pinned Nexus/Worker components according to their upstream instructions.
 5. Store agent specs and every bind-mount source path on the VPS. In
    particular, `secrets` paths name files on the VPS, not files on the operator
    workstation.
@@ -90,6 +91,43 @@ a TTY.
 source paths on the daemon host; sending a locally rendered Docker operation to
 a remote daemon does not copy workspaces or secret files and can bind the wrong
 path.
+
+## Persistent sessions
+
+One-shot `shell` exits with its SSH connection. For work that must survive a
+network interruption, use the tmux-backed VPS session protocol:
+
+```bash
+prizma-terminal --host user@vps new tenant/agent work
+prizma-terminal --host user@vps sessions tenant/agent
+prizma-terminal --host user@vps attach tenant/agent work
+prizma-terminal --host user@vps kill tenant/agent work
+```
+
+`new` is detached and does not require a local TTY. `attach` requires terminal
+input and output. A command can be selected without exposing tmux itself:
+
+```bash
+prizma-terminal --host user@vps new tenant/agent work \
+  --workdir /agent/workspace -- bash -l
+```
+
+Sessions share the dedicated Unix account's isolated
+`tmux -L prizma-agent-stack` socket. They survive SSH disconnects, not loss of
+the VPS or tmux server.
+
+The same authenticated gateway exposes the structured fleet lifecycle without
+granting a generic host shell. Specs and bind sources must already exist on the
+VPS:
+
+```bash
+prizma-terminal --host user@vps fleet list
+prizma-terminal --host user@vps fleet doctor
+prizma-terminal --host user@vps fleet apply /srv/prizma/specs --replace
+prizma-terminal --host user@vps fleet logs tenant/agent --tail 100
+prizma-terminal --host user@vps fleet restart tenant/agent
+prizma-terminal --host user@vps fleet stop
+```
 
 ## Configure SSH from the operator workstation
 
@@ -119,9 +157,10 @@ does not define a domain, IP address or Unix username.
 
 `prizma-terminal-gateway` is the implemented OpenSSH `ForceCommand`
 dispatcher. It reads `SSH_ORIGINAL_COMMAND`, accepts only local
-`prizma-terminal list` and `prizma-terminal shell ...` operations, rejects
-nested SSH destinations, and then applies the same Docker label checks as the
-host CLI.
+`list`, `shell`, `sessions`, `new`, `attach`, `kill` and structured `fleet`
+operations, rejects
+nested SSH destinations and tmux commands, and then applies the same Docker
+ownership checks as the host CLI.
 
 After confirming the absolute console-script path on the VPS, prefix the
 operator's public-key entry in the dedicated account's `authorized_keys`:
@@ -133,8 +172,10 @@ command="/absolute/path/to/prizma-terminal-gateway",no-agent-forwarding,no-port-
 Replace both placeholders during VPS provisioning; never put a private key in
 this file or repository. Do **not** add `restrict` or `no-pty`: interactive
 `docker exec -t` requires the SSH server to allocate a PTY. The explicit
-forwarding restrictions still prevent this terminal-only key from being used
-as a generic network tunnel. Use a separate operator identity if an SSH port
+forwarding restrictions still prevent this fleet-administrator key from being
+used as a generic network tunnel. Because `fleet apply` can start arbitrary
+spec-authorized Docker workloads, possession of this key must be treated as
+Docker-administrator authority. Use a separate operator identity if an SSH port
 forward to Nexus is intentionally required.
 
 Test the forced command before relying on it:
@@ -142,6 +183,8 @@ Test the forced command before relying on it:
 ```bash
 prizma-terminal --host user@vps list
 prizma-terminal --host user@vps shell tenant/agent
+prizma-terminal --host user@vps new tenant/agent work
+prizma-terminal --host user@vps attach tenant/agent work
 ssh user@vps 'uname -a'   # must be rejected by the gateway
 ```
 
@@ -155,19 +198,18 @@ Run the first four steps on the VPS from the repository checkout:
    prizma-agent-smoke
    ```
 
-2. Verify the real Docker and credential-file bridge:
+2. Deploy the source-fingerprinted broker/network/fleet golden path:
 
    ```bash
-   docker build -f docker/demo-agent.Dockerfile -t prizma-agent-stack-demo:local .
-   prizma-agent-docker-smoke --image prizma-agent-stack-demo:local
+   ops/prizma-stack apply
+   ops/prizma-stack doctor
    ```
 
-3. Start one deterministic demo runtime and inspect it:
+3. Inspect aggregate desired and actual state:
 
    ```bash
-   agentctl --base-dir "$PWD/.runtime" spawn specs/demo/alpha.yaml
-   agentctl --base-dir "$PWD/.runtime" status specs/demo/alpha.yaml --format yaml
-   agentctl --base-dir "$PWD/.runtime" doctor specs/demo/alpha.yaml --format yaml
+   prizma-fleet --base-dir "$PWD/.runtime" list
+   prizma-fleet --base-dir "$PWD/.runtime" doctor
    ```
 
 4. Confirm Clawbus is reachable from the intended runtime network. If the
@@ -179,14 +221,28 @@ Then run from the operator workstation:
 ```bash
 prizma-terminal --host user@vps list
 prizma-terminal --host user@vps shell demo/alpha
+prizma-terminal --host user@vps new demo/alpha smoke
+prizma-terminal --host user@vps attach demo/alpha smoke
+prizma-terminal --host user@vps kill demo/alpha smoke
 ```
 
 Confirm that `list` reports `demo/alpha`, that the shell opens in that runtime,
 and that exiting returns to the workstation. Finally clean up on the VPS:
 
 ```bash
-agentctl --base-dir "$PWD/.runtime" stop specs/demo/alpha.yaml
+ops/prizma-stack down
 ```
 
 Do not use Vercel availability as a readiness signal. The optional Vercel
 mirror/demo has no path to SSH, Docker, Clawbus, Nexus or the agent filesystem.
+
+The repository also contains an opt-in isolated E2E which creates temporary
+host/client keys, a loopback sshd configuration and one exact disposable
+container without changing global sshd state:
+
+```bash
+PRIZMA_SSH_E2E=1 PRIZMA_SSH_E2E_IMAGE=alpine:3.20 \
+  pytest -q tests/test_terminal_gateway.py::test_opt_in_ephemeral_sshd_forcecommand_and_terminal_protocol
+```
+
+The image must already be present; the test never pulls it.

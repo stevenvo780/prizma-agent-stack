@@ -14,6 +14,19 @@ class GatewayError(ValueError):
     """Raised when SSH_ORIGINAL_COMMAND is outside the terminal protocol."""
 
 
+FORBIDDEN_REMOTE_OPTIONS = ("--host", "--port", "--identity-file")
+
+
+def _is_forbidden_remote_option(token: str) -> bool:
+    option_token = token.split("=", 1)[0]
+    for option in FORBIDDEN_REMOTE_OPTIONS:
+        if token == option or token.startswith(option + "="):
+            return True
+        if option_token.startswith("--") and option.startswith(option_token):
+            return True
+    return False
+
+
 def parse_original_command(value: str | None) -> list[str]:
     if not value:
         raise GatewayError("an explicit terminal command is required")
@@ -27,13 +40,12 @@ def parse_original_command(value: str | None) -> list[str]:
         raise GatewayError("only prizma-terminal is allowed")
 
     control = argv[1:]
-    if not control or control[0] not in {"list", "shell"}:
-        raise GatewayError("the first operation must be list or shell")
+    if not control or control[0] not in terminal_cli.REMOTE_ACTIONS:
+        allowed = ", ".join(sorted(terminal_cli.REMOTE_ACTIONS))
+        raise GatewayError(f"the first operation must be one of: {allowed}")
     boundary = control.index("--") if "--" in control else len(control)
     for token in control[:boundary]:
-        if token in {"--host", "--port", "--identity-file"} or token.startswith(
-            ("--host=", "--port=", "--identity-file=")
-        ):
+        if _is_forbidden_remote_option(token):
             raise GatewayError("nested SSH options are not allowed")
     return control
 

@@ -35,6 +35,8 @@ prizma-agent-docker-smoke = "prizma_agent_stack.docker_smoke:main"
 prizma-demo-agent = "prizma_agent_stack.demo_agent:main"
 prizma-terminal = "prizma_agent_stack.terminal_cli:main"
 prizma-terminal-gateway = "prizma_agent_stack.terminal_gateway:main"
+prizma-fleet = "prizma_agent_stack.fleetctl:main"
+prizma-broker = "prizma_agent_stack.broker_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

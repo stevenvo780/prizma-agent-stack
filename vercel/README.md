@@ -38,5 +38,5 @@ The deployment exposes:
 - `/api/specs` — three secret-free demo specs;
 - `/api/validate` — pure JSON contract validation.
 
-Docker, Clawbus, Ultimate Terminal Nexus and provider runtimes remain on a
-durable external host. Vercel is intentionally a stateless HTTP control surface.
+Docker, `prizma-fleet`, Clawbus, Ultimate Terminal Nexus and provider runtimes
+remain on the durable VPS. Vercel is intentionally a stateless HTTP mirror.

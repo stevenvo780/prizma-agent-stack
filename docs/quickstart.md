@@ -2,7 +2,7 @@
 
 ## 1. Install on the VPS
 
-Use Python 3.12, Git and Docker on the durable VPS. Log in with the dedicated
+Use Python 3.12, Git, Docker and tmux on the durable VPS. Log in with the dedicated
 Unix account that will own the agent specs, runtime directories and Docker
 operations, then install the project:
 
@@ -14,7 +14,9 @@ python -m pip install --upgrade pip
 python -m pip install -e '.[dev]'
 docker version
 agentctl --help
+prizma-fleet --help
 prizma-terminal --help
+tmux -V
 ```
 
 Docker is required for `spawn`, `status`, `doctor`, and `stop`. The read-only
@@ -54,30 +56,34 @@ agentctl --base-dir "$PRIZMA_DEMO_BASE" --dry-run spawn \
   specs/demo/beta.yaml --image ghcr.io/your-org/your-agent@sha256:YOUR_DIGEST
 ```
 
-## 3. Live lifecycle
+## 3. Communicating fleet lifecycle
 
-The demo image is intentionally small and the command only sleeps. No secret,
-host port, provider account, Clawbus connection, or terminal connection is
-required.
+The supported golden path builds the pinned runtime image, creates the labeled
+bridge network, starts the persistent Clawbus broker, applies all three demo
+specs and proves a real message round trip. No provider credential or host port
+is required.
 
 ```bash
-agentctl --base-dir "$PRIZMA_DEMO_BASE" spawn specs/demo/alpha.yaml
-agentctl --base-dir "$PRIZMA_DEMO_BASE" status specs/demo/alpha.yaml --format yaml
-agentctl --base-dir "$PRIZMA_DEMO_BASE" doctor specs/demo/alpha.yaml --format yaml
-agentctl --base-dir "$PRIZMA_DEMO_BASE" stop specs/demo/alpha.yaml
+ops/prizma-stack apply
+prizma-fleet --base-dir "$PRIZMA_DEMO_BASE" list
+prizma-fleet --base-dir "$PRIZMA_DEMO_BASE" doctor
+ops/prizma-stack probe
 ```
 
-The runtime name is deterministic from `tenant` and `agent`; do not manage the
-same spec concurrently from two operators. If a managed container exists with
-a different image, command, environment, route, mount or secret path,
-`agentctl spawn` reports drift and requires an explicit `--replace`. With that
-flag it verifies the desired image is locally available (pulling it if needed),
-removes that exact container and recreates it while preserving the bind-mounted
-runtime directories. A same-named container without the Prizma ownership label
-is never touched.
+`prizma-fleet apply` validates every YAML before touching Docker, orders agents
+deterministically, uses a non-blocking host lock and writes the intended desired
+state atomically under `.runtime/.fleet/desired.json` before the first runtime
+mutation. If agent N fails, the JSON error reports N and every earlier applied
+agent, while `doctor` can audit the full intended set. It never prunes omitted
+agents. `ops/prizma-stack` uses `--replace` for explicit drift reconciliation,
+detects a rebuilt image even under the same tag, and refuses same-named
+infrastructure without the expected instance ownership labels.
 
 ```bash
-agentctl --base-dir "$PRIZMA_DEMO_BASE" spawn specs/demo/alpha.yaml --replace
+prizma-fleet --base-dir "$PRIZMA_DEMO_BASE" logs demo/alpha --tail 100
+prizma-fleet --base-dir "$PRIZMA_DEMO_BASE" restart demo/alpha
+prizma-fleet --base-dir "$PRIZMA_DEMO_BASE" stop specs/demo
+ops/prizma-stack down
 ```
 
 ## 4. Local and Docker smoke on the VPS
@@ -101,17 +107,13 @@ docker build -f docker/demo-agent.Dockerfile -t prizma-agent-stack-demo:local .
 prizma-agent-docker-smoke --image prizma-agent-stack-demo:local
 ```
 
-Run the complete local checks:
+Run the provider-neutral gate; add `--docker` on an isolated Docker runner to
+exercise both the credential-bridge container route and the complete
+`apply → doctor → down` golden path:
 
 ```bash
-python -m compileall -q src
-pytest
-for spec in specs/demo/*.yaml; do
-  agentctl --base-dir "$PWD/.runtime-ci" validate "$spec"
-done
-prizma-agent-smoke
-npm --prefix vercel test
-npm --prefix vercel run check
+scripts/verify.sh
+scripts/verify.sh --docker
 ```
 
 From the operator workstation, verify the SSH terminal path after at least one
@@ -120,6 +122,13 @@ runtime has been spawned:
 ```bash
 prizma-terminal --host user@vps list
 prizma-terminal --host user@vps shell tenant/agent
+prizma-terminal --host user@vps new tenant/agent work
+prizma-terminal --host user@vps sessions tenant/agent
+prizma-terminal --host user@vps attach tenant/agent work
+prizma-terminal --host user@vps kill tenant/agent work
+prizma-terminal --host user@vps fleet list
+prizma-terminal --host user@vps fleet doctor
+prizma-terminal --host user@vps fleet stop
 ```
 
 Replace both placeholders with the dedicated SSH destination and the runtime

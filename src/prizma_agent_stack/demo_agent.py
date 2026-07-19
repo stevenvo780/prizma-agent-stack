@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from pathlib import Path
 import time
 from typing import Any
 
+import clawbus
 from clawbus import DELIVER, HELLO, PUBLISH, SUBSCRIBE, Message, from_json, new_msg_id, to_json
 import websockets
 
@@ -46,7 +48,53 @@ def response_for(alias: str, message: Message) -> Message | None:
     )
 
 
-async def _run_once(alias: str, room: str, broker_url: str, auth: str) -> None:
+def _touch_heartbeat(path: str | None) -> None:
+    if path:
+        Path(path).touch()
+
+
+async def _heartbeat(
+    ws: Any,
+    *,
+    path: str | None,
+    interval_seconds: float,
+) -> None:
+    while True:
+        _touch_heartbeat(path)
+        heartbeat_type = getattr(clawbus, "HEARTBEAT", None)
+        if heartbeat_type is not None:
+            await ws.send(to_json({
+                "type": heartbeat_type,
+                "state": "ready",
+                "quota": {"source": "prizma-demo"},
+            }))
+        await asyncio.sleep(interval_seconds)
+
+
+async def _consume(ws: Any, alias: str, room: str) -> None:
+    async for raw in ws:
+        event: dict[str, Any] = from_json(raw)
+        if event.get("type") != DELIVER or not isinstance(event.get("msg"), dict):
+            continue
+        message = Message.from_dict(event["msg"])
+        response = response_for(alias, message)
+        if response is not None:
+            await ws.send(to_json({
+                "type": PUBLISH,
+                "room": room,
+                "msg": response.to_dict(),
+            }))
+
+
+async def _run_once(
+    alias: str,
+    room: str,
+    broker_url: str,
+    auth: str,
+    *,
+    heartbeat_path: str | None,
+    heartbeat_seconds: float,
+) -> None:
     async with websockets.connect(broker_url) as ws:
         await ws.send(to_json({
             "type": HELLO,
@@ -55,23 +103,33 @@ async def _run_once(alias: str, room: str, broker_url: str, auth: str) -> None:
             "backend": "prizma-demo",
             "gateway": "docker",
         }))
-        await ws.recv()
+        hello = from_json(await ws.recv())
+        if hello.get("status") != "ok":
+            raise RuntimeError(f"Clawbus HELLO failed: {hello.get('error', 'unknown error')}")
         await ws.send(to_json({"type": SUBSCRIBE, "room": room}))
-        await ws.recv()
+        subscribed = from_json(await ws.recv())
+        if subscribed.get("status") != "subscribed":
+            raise RuntimeError(
+                f"Clawbus SUBSCRIBE failed: {subscribed.get('error', 'unknown error')}"
+            )
         LOG.info("ready alias=%s room=%s broker=%s", alias, room, broker_url)
-
-        async for raw in ws:
-            event: dict[str, Any] = from_json(raw)
-            if event.get("type") != DELIVER or not isinstance(event.get("msg"), dict):
-                continue
-            message = Message.from_dict(event["msg"])
-            response = response_for(alias, message)
-            if response is not None:
-                await ws.send(to_json({
-                    "type": PUBLISH,
-                    "room": room,
-                    "msg": response.to_dict(),
-                }))
+        tasks = {
+            asyncio.create_task(_consume(ws, alias, room)),
+            asyncio.create_task(_heartbeat(
+                ws,
+                path=heartbeat_path,
+                interval_seconds=heartbeat_seconds,
+            )),
+        }
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def run() -> None:
@@ -81,10 +139,21 @@ async def run() -> None:
     if os.environ.get("PRIZMA_REQUIRE_AUTH_FILE") == "1" and "CLAWBUS_AUTH" not in os.environ:
         raise RuntimeError("CLAWBUS_AUTH was not loaded from the mounted credential file")
     auth = os.environ.get("CLAWBUS_AUTH", alias)
+    heartbeat_path = os.environ.get("PRIZMA_HEARTBEAT_PATH")
+    heartbeat_seconds = float(os.environ.get("PRIZMA_HEARTBEAT_SECONDS", "10"))
+    if not 0.1 <= heartbeat_seconds <= 300:
+        raise RuntimeError("PRIZMA_HEARTBEAT_SECONDS must be between 0.1 and 300")
     backoff = 0.25
     while True:
         try:
-            await _run_once(alias, room, broker_url, auth)
+            await _run_once(
+                alias,
+                room,
+                broker_url,
+                auth,
+                heartbeat_path=heartbeat_path,
+                heartbeat_seconds=heartbeat_seconds,
+            )
             backoff = 0.25
         except asyncio.CancelledError:
             raise

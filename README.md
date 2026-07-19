@@ -3,10 +3,13 @@
 Prizma Agent Stack is the integration layer for a small, functional agent
 fleet. The supported deployment model is VPS-first: the control-plane commands,
 Docker daemon, agent files and long-running relays live on one durable VPS, and
-operators reach that host over SSH. It keeps five responsibilities separate:
+operators reach that host over SSH. It keeps the responsibilities separate:
 
-- **`prizma-terminal`** is the operator-side SSH client for listing runtimes and
-  opening a shell on the VPS.
+- **`ops/prizma-stack`** builds and reconciles the single-VPS golden path.
+- **`prizma-fleet`** applies spec directories and provides aggregate lifecycle,
+  health, logs and restart operations.
+- **`prizma-terminal`** lists runtimes, opens one-shot shells and manages
+  persistent tmux-backed sessions over SSH.
 - **Clawbus** provides messaging, presence and delegation metadata between agents.
 - **`agentctl`** validates agent specs and manages their Docker runtime.
 - **Ultimate Terminal** optionally provides a browser UI and Nexus/Worker PTY
@@ -26,7 +29,7 @@ flowchart LR
     CLI -->|SSH| SSH[VPS SSH service]
 
     subgraph VPS[Durable VPS: control plane and runtime]
-      SSH --> Control[agentctl / terminal remote command]
+      SSH --> Control[prizma-fleet / agentctl / terminal gateway]
       Control --> Spec[Agent specs and host paths]
       Control --> Docker[Docker daemon]
       Docker --> Runtime[Agent runtimes]
@@ -46,37 +49,35 @@ See [architecture](docs/architecture.md), [quickstart](docs/quickstart.md),
 
 ## Quickstart
 
-Requirements: Python 3.12+ and Git. Docker is required only for the live
-`agentctl` lifecycle; the Clawbus smoke is in-process.
+Requirements: Python 3.12+, Git, Docker and tmux on the VPS. Docker is required
+for the live lifecycle; the Clawbus unit smoke remains in-process.
 
 ```bash
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[dev]'
 
-agentctl --base-dir "$PWD/.runtime" validate specs/demo/alpha.yaml
-agentctl --base-dir "$PWD/.runtime" render specs/demo/alpha.yaml --format yaml
-agentctl --base-dir "$PWD/.runtime" --dry-run spawn specs/demo/alpha.yaml
-agentctl --base-dir "$PWD/.runtime" --dry-run spawn specs/demo/beta.yaml \
-  --image ghcr.io/your-org/your-agent@sha256:YOUR_DIGEST
-
-prizma-agent-smoke
+ops/prizma-stack apply
+prizma-fleet --base-dir "$PWD/.runtime" list
+prizma-fleet --base-dir "$PWD/.runtime" doctor
+ops/prizma-stack probe
 ```
 
-The Docker verification builds `docker/demo-agent.Dockerfile` and runs a real
-three-container route through `agentctl` and Clawbus, including the mounted
-credential-file bridge:
+The golden path builds one source-fingerprinted runtime image with an exact
+Clawbus commit, creates the labeled
+`prizma-stack-bus` network, starts the persistent `prizma-stack-clawbus`
+broker, applies all three specs and proves `alpha → beta → alpha` plus a live
+`gamma → probe` response:
 
 ```bash
-docker build -f docker/demo-agent.Dockerfile -t prizma-agent-stack-demo:local .
-prizma-agent-docker-smoke --image prizma-agent-stack-demo:local
+ops/prizma-stack apply
+ops/prizma-stack doctor
 ```
 
-For the live `spawn → status → doctor → stop` path, use the commands in
-[docs/quickstart.md](docs/quickstart.md). The demo specs run
-`alpine:3.20` with `sleep`; they contain no secrets and expose no ports.
-Managed configuration drift is reported and can be reconciled explicitly with
-`agentctl spawn SPEC --replace`.
+The demos now run real Clawbus participants over Docker DNS and publish a
+managed heartbeat. They contain no provider secrets and expose no host ports.
+The single-spec `agentctl` path remains available for low-level operations;
+`prizma-fleet apply` is the normal multi-agent entrypoint.
 
 Install this package on both the operator workstation and the VPS, then use the
 SSH-facing terminal client from the workstation:
@@ -84,6 +85,11 @@ SSH-facing terminal client from the workstation:
 ```bash
 prizma-terminal --host user@vps list
 prizma-terminal --host user@vps shell tenant/agent
+prizma-terminal --host user@vps new tenant/agent work
+prizma-terminal --host user@vps attach tenant/agent work
+prizma-terminal --host user@vps fleet list
+prizma-terminal --host user@vps fleet doctor
+prizma-terminal --host user@vps fleet stop
 ```
 
 `user@vps` and `tenant/agent` are placeholders, not provisioned identities.
@@ -144,17 +150,22 @@ tenant: demo
 agent: alpha
 runtime:
   adapter: exec
-  image: alpine:3.20
-  command: ["sh", "-lc", "sleep 3600"]
+  image: prizma-agent-stack-runtime:local
+  command: ["prizma-demo-agent"]
+  network: prizma-stack-bus
   env:
     AGENT_ROLE: alpha
 bus:
   alias: alpha
   room: grp.demo
-  url: ws://127.0.0.1:18791
+  url: ws://prizma-stack-clawbus:18791
 ultimateTerminal:
   enabled: false
   workerName: demo-alpha
+doctor:
+  heartbeat:
+    path: /agent/state/heartbeat
+    maxAgeSeconds: 30
 ```
 
 ## Security
@@ -171,12 +182,12 @@ remote terminal. In particular:
 
 ## Status
 
-This is an MVP integration layer, not a hosted multi-tenant service. A
-single-VPS Docker lifecycle, SSH operator path, transport smoke, and a
-three-container agent round trip are in scope. Vercel is only an optional
-stateless mirror/demo. Billing, durable distributed workflow ownership,
-cross-host failover, credential brokering, and production hardening are not
-claimed.
+This is a functional single-VPS control plane, not a hosted multi-tenant
+service. Source-fingerprinted Docker bootstrap, durable desired state, aggregate fleet
+health, a three-container Clawbus route, authenticated SSH terminals and
+reconnectable terminal sessions are in scope. Vercel is only an optional
+stateless mirror/demo. Cross-host failover, provider credential brokering and
+hostile multi-tenant isolation are not claimed.
 
 ## License
 

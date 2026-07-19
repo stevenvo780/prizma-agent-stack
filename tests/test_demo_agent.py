@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from clawbus import Message
 
@@ -42,3 +43,9 @@ def test_docker_smoke_cli_prints_structured_result(monkeypatch, capsys):
     monkeypatch.setattr(docker_smoke, "run_docker_smoke", fake_run)
     assert docker_smoke.main(["--image", "demo:test", "--spec-dir", "specs/demo"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_demo_agent_writes_heartbeat(tmp_path: Path):
+    heartbeat = tmp_path / "heartbeat"
+    demo_agent._touch_heartbeat(str(heartbeat))
+    assert heartbeat.is_file()

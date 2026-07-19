@@ -3,14 +3,19 @@ tenant: demo
 agent: alpha
 runtime:
   adapter: exec
-  image: alpine:3.20
-  command: ["sh", "-lc", "sleep 3600"]
+  image: prizma-agent-stack-runtime:local
+  command: ["prizma-demo-agent"]
+  network: prizma-stack-bus
   env:
     AGENT_ROLE: alpha
 bus:
   alias: alpha
   room: grp.demo
-  url: ws://127.0.0.1:18791
+  url: ws://prizma-stack-clawbus:18791
 ultimateTerminal:
   enabled: false
   workerName: demo-alpha
+doctor:
+  heartbeat:
+    path: /agent/state/heartbeat
+    maxAgeSeconds: 30

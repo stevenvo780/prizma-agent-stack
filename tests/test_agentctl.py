@@ -12,6 +12,7 @@ from prizma_agent_stack.agentctl import (
     Context,
     SpecError,
     doctor,
+    inspect_state,
     main,
     render_plan,
     spawn,
@@ -42,9 +43,16 @@ def completed(returncode=0, stdout="", stderr=""):
     return subprocess.CompletedProcess([], returncode, stdout, stderr)
 
 
-def inspected(plan: dict, *, running: bool = True, fingerprint: str | None = None) -> str:
+def inspected(
+    plan: dict,
+    *,
+    running: bool = True,
+    fingerprint: str | None = None,
+    image_id: str = "sha256:runtime",
+) -> str:
     return json.dumps(
         {
+            "Image": image_id,
             "State": {
                 "Running": running,
                 "Status": "running" if running else "exited",
@@ -56,6 +64,13 @@ def inspected(plan: dict, *, running: bool = True, fingerprint: str | None = Non
                 "Labels": {
                     "io.prizma.stack": "agent-stack",
                     "io.prizma.spec-sha256": fingerprint or plan["specFingerprint"],
+                    "io.prizma.base-id": next(
+                        value.split("=", 1)[1]
+                        for index, value in enumerate(plan["dockerArgv"])
+                        if index > 0
+                        and plan["dockerArgv"][index - 1] == "--label"
+                        and value.startswith("io.prizma.base-id=")
+                    ),
                 },
             },
         }
@@ -178,6 +193,8 @@ def test_spawn_creates_then_is_idempotent(tmp_path: Path):
     assert any(call[1] == "run" for call in calls)
 
     def already(argv, check=False):
+        if argv[1:3] == ["image", "inspect"]:
+            return completed(stdout="sha256:runtime\n")
         return completed(stdout=inspected(plan))
 
     unchanged = spawn(Context(tmp_path), demo_spec(), already)
@@ -213,6 +230,27 @@ def test_spawn_replaces_only_managed_container_on_spec_drift(tmp_path: Path):
     assert any(call[1] == "run" for call in calls)
 
 
+def test_spawn_replaces_a_container_when_mutable_tag_points_to_new_image(tmp_path: Path):
+    plan = render_plan(Context(tmp_path), demo_spec())
+    inspect_count = 0
+
+    def runner(argv, check=False):
+        nonlocal inspect_count
+        if argv[1:3] == ["image", "inspect"]:
+            return completed(stdout="sha256:new-runtime\n")
+        if argv[1] == "inspect":
+            inspect_count += 1
+            image_id = "sha256:old-runtime" if inspect_count == 1 else "sha256:new-runtime"
+            return completed(stdout=inspected(plan, image_id=image_id))
+        if argv[1:3] == ["rm", "-f"] or argv[1] == "run":
+            return completed(stdout="container-id\n")
+        raise AssertionError(argv)
+
+    result = spawn(Context(tmp_path, replace=True), demo_spec(), runner)
+    assert result["action"] == "replaced"
+    assert result["drift"] == {"spec": False, "image": True}
+
+
 def test_spawn_refuses_an_unmanaged_name_collision(tmp_path: Path):
     plan = render_plan(Context(tmp_path), demo_spec())
     unmanaged = json.loads(inspected(plan))
@@ -223,6 +261,19 @@ def test_spawn_refuses_an_unmanaged_name_collision(tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="refusing to manage existing container"):
         spawn(Context(tmp_path), demo_spec(), runner)
+
+
+def test_spawn_replace_refuses_a_managed_container_from_another_base(tmp_path: Path):
+    plan = render_plan(Context(tmp_path), demo_spec())
+    foreign = json.loads(inspected(plan))
+    foreign["Config"]["Labels"]["io.prizma.base-id"] = "another-base"
+
+    with pytest.raises(RuntimeError, match="another base directory"):
+        spawn(
+            Context(tmp_path, replace=True),
+            demo_spec(),
+            lambda argv, check=False: completed(stdout=json.dumps(foreign)),
+        )
 
 
 def test_spawn_fails_when_the_new_container_exits(tmp_path: Path):
@@ -287,6 +338,9 @@ def test_doctor_and_stop_reject_unmanaged_or_stale_containers(tmp_path: Path):
     with pytest.raises(RuntimeError, match="refusing to stop unmanaged"):
         stop(demo_spec(), runner=unmanaged_runner)
 
+    with pytest.raises(RuntimeError, match="another base directory"):
+        stop(demo_spec(), runner=lambda *args, **kwargs: completed(stdout=inspected(plan)), base_dir=tmp_path / "other")
+
     def stale_runner(argv, check=False):
         return completed(stdout=inspected(plan, fingerprint="old-fingerprint"))
 
@@ -300,3 +354,29 @@ def test_doctor_and_stop_reject_unmanaged_or_stale_containers(tmp_path: Path):
     missing = doctor(ctx, demo_spec(), missing_runner)
     assert missing["ok"] is False
     assert missing["checks"]["container"]["status"] == "missing"
+
+
+def test_inspect_state_does_not_report_daemon_failure_as_missing():
+    def unavailable(argv, check=False):
+        return completed(returncode=1, stderr="Cannot connect to the Docker daemon")
+
+    with pytest.raises(RuntimeError, match="Cannot connect"):
+        inspect_state("prizma-demo-alpha", unavailable)
+
+
+def test_doctor_heartbeat_is_managed_and_part_of_drift(tmp_path: Path):
+    raw = demo_spec()
+    raw["doctor"] = {
+        "heartbeat": {"path": "/agent/state/heartbeat", "maxAgeSeconds": 30}
+    }
+    spec = validate_spec(raw)
+    plan = render_plan(Context(tmp_path), spec)
+
+    assert "PRIZMA_HEARTBEAT_PATH=/agent/state/heartbeat" in plan["dockerArgv"]
+    assert "PRIZMA_HEARTBEAT_SECONDS=10" in plan["dockerArgv"]
+
+    changed = demo_spec()
+    changed["doctor"] = {
+        "heartbeat": {"path": "/agent/state/heartbeat", "maxAgeSeconds": 60}
+    }
+    assert render_plan(Context(tmp_path), validate_spec(changed))["specFingerprint"] != plan["specFingerprint"]
