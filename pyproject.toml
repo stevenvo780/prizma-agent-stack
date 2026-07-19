@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Functional control plane glue for spawning and connecting AI agents with Clawbus and Ultimate Terminal."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "Steven Vallejo" }]
 dependencies = [
   "PyYAML>=6.0,<7",
@@ -17,13 +17,22 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "build>=1,<2",
+  "jsonschema>=4,<5",
   "pytest>=8,<9",
   "pytest-asyncio>=0.24,<1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/stevenvo780/prizma-agent-stack"
+Repository = "https://github.com/stevenvo780/prizma-agent-stack"
+Issues = "https://github.com/stevenvo780/prizma-agent-stack/issues"
+
 [project.scripts]
 agentctl = "prizma_agent_stack.agentctl:main"
 prizma-agent-smoke = "prizma_agent_stack.smoke:main"
+prizma-agent-docker-smoke = "prizma_agent_stack.docker_smoke:main"
+prizma-demo-agent = "prizma_agent_stack.demo_agent:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -31,4 +40,3 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-

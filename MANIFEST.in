@@ -1,0 +1,9 @@
+include LICENSE
+include README.md
+include SECURITY.md
+include versions.lock.yaml
+recursive-include contracts *.json
+recursive-include docs *.md
+recursive-include docker *.Dockerfile
+recursive-include specs *.yaml
+recursive-include tests *.py
