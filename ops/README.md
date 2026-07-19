@@ -16,7 +16,9 @@ ops/prizma-stack doctor
 ops/prizma-stack down
 ```
 
-`apply` is idempotent. Stack mutations share a non-blocking host lock. It uses
+`apply` is idempotent. Docker provenance attestations are disabled for this
+local-only runtime image so an unchanged cached build keeps a stable image ID.
+Stack mutations share a non-blocking host lock. It uses
 `--replace` only for containers already carrying
 the Prizma agent ownership label. The bootstrap refuses same-named networks,
 images, or broker containers without its expected instance ownership labels.
@@ -43,3 +45,6 @@ not credentials. The bootstrap does not create tokens or provider accounts.
 The pinned Clawbus broker still only requires a non-empty HELLO field, so this
 stack must remain on its trusted Docker network until real broker
 authentication is available.
+
+The complete installation, update, verification and recovery procedure is in
+the [VPS operations runbook](../docs/vps-operations.md).

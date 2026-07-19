@@ -45,6 +45,12 @@ VPS, but they do not survive loss of the VPS/tmux server. Keys sharing the same
 Unix account share its Prizma session namespace. A one-shot `shell` remains a
 new `docker exec`, not an attachment to an existing session.
 
+The demo containers currently have no native Docker `HEALTHCHECK`. Docker can
+report process state and restart/OOM metadata, but detection of a live process
+that has stopped making progress depends on `prizma-stack doctor`, its managed
+heartbeat and the Clawbus communication probe. Run that doctor from external
+monitoring before treating the fleet as available.
+
 SSH authorization grants operational access to the dedicated VPS account, and
 Docker access may be equivalent to host-root authority depending on the daemon
 configuration. Because the included `prizma-terminal-gateway` also exposes the

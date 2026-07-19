@@ -43,9 +43,12 @@ flowchart LR
     Zeus[Zeus, optional local DAG/TUI] -. coordinates .-> Bus
 ```
 
-See [architecture](docs/architecture.md), [quickstart](docs/quickstart.md),
-[remote terminal operations](docs/remote-terminal.md), and
-[honest limits](docs/limitations.md) for the complete boundary.
+Start from the [documentation index](docs/README.md). The primary references
+are [architecture](docs/architecture.md), [quickstart](docs/quickstart.md), the
+[VPS operations runbook](docs/vps-operations.md),
+[remote terminal operations](docs/remote-terminal.md), the sanitized
+[verified deployment record](docs/deployment-status.md), and
+[honest limits](docs/limitations.md).
 
 ## Quickstart
 
@@ -188,6 +191,12 @@ health, a three-container Clawbus route, authenticated SSH terminals and
 reconnectable terminal sessions are in scope. Vercel is only an optional
 stateless mirror/demo. Cross-host failover, provider credential brokering and
 hostile multi-tenant isolation are not claimed.
+
+A sanitized reference deployment was accepted on 2026-07-19 with an
+independent read-only review, zero P0/P1 findings, a complete communication
+probe and an idempotent second `apply`. See the
+[deployment record](docs/deployment-status.md); it is a point-in-time record,
+not a replacement for `prizma-stack doctor`.
 
 ## License
 
