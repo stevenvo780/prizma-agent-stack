@@ -87,7 +87,7 @@ docker build -f docker/demo-agent.Dockerfile -t prizma-agent-stack-demo:local .
 prizma-agent-docker-smoke --image prizma-agent-stack-demo:local
 ```
 
-Run the same checks used by CI:
+Run the complete local checks:
 
 ```bash
 python -m compileall -q src
@@ -96,6 +96,15 @@ for spec in specs/demo/*.yaml; do
   agentctl --base-dir "$PWD/.runtime-ci" validate "$spec"
 done
 prizma-agent-smoke
+npm --prefix vercel test
+npm --prefix vercel run check
+```
+
+Deploy the public control surface without connecting a Git provider:
+
+```bash
+npx vercel@latest --cwd vercel link --yes
+npx vercel@latest --cwd vercel deploy --prod
 ```
 
 ## 5. Real integrations

@@ -55,7 +55,7 @@ agentctl --base-dir "$PWD/.runtime" --dry-run spawn specs/demo/beta.yaml \
 prizma-agent-smoke
 ```
 
-CI additionally builds `docker/demo-agent.Dockerfile` and runs a real
+The Docker verification builds `docker/demo-agent.Dockerfile` and runs a real
 three-container route through `agentctl` and Clawbus, including the mounted
 credential-file bridge:
 
@@ -69,6 +69,22 @@ For the live `spawn → status → doctor → stop` path, use the commands in
 `alpine:3.20` with `sleep`; they contain no secrets and expose no ports.
 Managed configuration drift is reported and can be reconciled explicitly with
 `agentctl spawn SPEC --replace`.
+
+## Vercel control surface
+
+The public web surface is isolated under `vercel/` and deploys directly from
+the CLI, with no Git provider integration:
+
+```bash
+npm --prefix vercel test
+npm --prefix vercel run check
+npx vercel@latest --cwd vercel link --yes
+npx vercel@latest --cwd vercel deploy --prod
+```
+
+Vercel hosts the dashboard, secret-free demo specs and pure contract
+validation. It does not receive Docker authority or provider credentials;
+`agentctl`, Clawbus, Nexus and Workers remain on a durable host.
 
 ## Agent spec
 
@@ -128,10 +144,9 @@ remote terminal. In particular:
 
 This is an MVP integration layer, not a hosted multi-tenant service. Local
 Docker lifecycle, transport smoke, and a three-container agent round trip are
-in scope and run in CI.
-Billing, durable distributed
-workflow ownership, cross-host failover, credential brokering, and production
-hardening are not claimed.
+in scope. Vercel is the public stateless control surface. Billing, durable
+distributed workflow ownership, cross-host failover, credential brokering, and
+production hardening are not claimed.
 
 ## License
 

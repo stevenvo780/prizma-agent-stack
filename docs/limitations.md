@@ -29,6 +29,10 @@ proves a paid AI provider is usable.
 The generated credential bridge requires `/bin/sh` in images that declare
 `secrets`; distroless images need a compatible wrapper of their own.
 
+Vercel is not the durable Docker host. Its deployment contains only the public
+dashboard and stateless HTTP validation/discovery APIs. Long-lived agent
+containers, PTYs, broker rooms, heartbeats and filesystem state remain external.
+
 Before production use, add image signing/SBOM checks, network default-deny,
 resource limits, read-only filesystems, per-tenant identities, backup/restore
 tests, audit retention policy, negative ACL tests, and an explicit upgrade and

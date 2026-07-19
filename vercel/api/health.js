@@ -1,0 +1,24 @@
+import {components, STACK_VERSION} from "../lib/contract.js";
+import {json, methodNotAllowed} from "../lib/http.js";
+
+export default function handler(req, res) {
+  if (req.method !== "GET") return methodNotAllowed(res, ["GET"]);
+  return json(res, 200, {
+    ok: true,
+    service: "prizma-agent-stack-control-surface",
+    version: STACK_VERSION,
+    deployment: {
+      provider: "vercel",
+      source: "local-cli",
+      gitIntegration: false,
+      executionModel: "stateless-http"
+    },
+    runtimeBoundary: {
+      docker: "external-durable-host",
+      clawbus: "external-durable-host",
+      ultimateTerminal: "external-durable-host"
+    },
+    components,
+    generatedAt: new Date().toISOString()
+  }, "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
+}

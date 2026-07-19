@@ -72,10 +72,18 @@ Because that wrapper becomes the container entrypoint, a secret-bearing spec's
 `runtime.command` must name the complete executable rather than relying on the
 image's original `ENTRYPOINT`.
 
-The CI Docker smoke is the executable integration boundary: it builds the demo
+The Docker smoke is the executable integration boundary: it builds the demo
 runtime, starts a host broker, mounts an ephemeral Clawbus auth file, deploys
 three containers with `agentctl`, and observes the `alpha → beta → alpha` route
 from an independent controller.
+
+## Vercel boundary
+
+`vercel/` is a separately deployable, stateless HTTP control surface. It owns
+the public dashboard, secret-free demo discovery and pure JSON validation. It
+has no Docker socket, provider credentials, Clawbus registry or PTY authority.
+Deployments are created from the local directory with Vercel CLI; no Git
+provider integration is required.
 
 ## Deployment boundary
 

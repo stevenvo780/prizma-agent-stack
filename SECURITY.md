@@ -7,10 +7,10 @@ no older release line is currently maintained.
 
 ## Reporting a vulnerability
 
-Use GitHub's private security advisory flow for this repository. Do not open a
-public issue containing credentials, exploit payloads, private infrastructure
-addresses, session data, or terminal output. Include the affected component,
-version pin, minimal reproduction, impact, and proposed mitigation.
+Report privately to the maintainer through the project's established private
+channel. Do not put credentials, exploit payloads, private infrastructure
+addresses, session data, or terminal output in a public report. Include the
+affected component, version pin, minimal reproduction, impact, and mitigation.
 
 ## Trust boundaries
 
@@ -42,7 +42,7 @@ version pin, minimal reproduction, impact, and proposed mitigation.
 ## Secret handling
 
 Agent specs may contain only absolute **paths** to secret files. A spec, render,
-status response, doctor response, test fixture, or CI log must never contain
+status response, doctor response, test fixture, build log, or Vercel log must never contain
 the corresponding value. Secret files must be outside the repository,
 read-only to the runtime, least-privilege, and excluded from general backups.
 
