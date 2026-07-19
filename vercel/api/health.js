@@ -9,7 +9,7 @@ export default function handler(req, res) {
     version: STACK_VERSION,
     deployment: {
       provider: "vercel",
-      source: "local-cli",
+      source: "direct-upload",
       gitIntegration: false,
       executionModel: "stateless-http"
     },

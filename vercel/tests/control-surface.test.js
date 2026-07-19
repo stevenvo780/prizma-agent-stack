@@ -20,6 +20,7 @@ test("health exposes the Vercel boundary without Git integration", () => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.deployment.provider, "vercel");
+  assert.equal(res.body.deployment.source, "direct-upload");
   assert.equal(res.body.deployment.gitIntegration, false);
   assert.equal(res.body.runtimeBoundary.docker, "external-durable-host");
 });

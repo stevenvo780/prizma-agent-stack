@@ -4,6 +4,25 @@ This subproject is deployed directly from the local workspace. It has no Git
 provider integration and no authority to execute Docker or read credential
 files.
 
+## Browser deployment (no Git and no CLI)
+
+Open [Vercel Drop](https://vercel.com/drop), upload the `vercel/` folder or the
+generated `dist/prizma-agent-stack-vercel-drop.zip`, choose the Vercel team and
+project name, and select **Deploy**.
+
+Use this route when the CLI receives an HTML challenge from `api.vercel.com`.
+The challenge is an upstream network/IP block, not a project build failure.
+
+To rebuild the upload archive from the repository root:
+
+```bash
+mkdir -p dist
+(cd vercel && zip -FSr ../dist/prizma-agent-stack-vercel-drop.zip \
+  api lib public package.json vercel.json README.md)
+```
+
+## CLI deployment
+
 ```bash
 npm test
 npm run check

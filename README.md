@@ -72,8 +72,14 @@ Managed configuration drift is reported and can be reconciled explicitly with
 
 ## Vercel control surface
 
-The public web surface is isolated under `vercel/` and deploys directly from
-the CLI, with no Git provider integration:
+The public web surface is isolated under `vercel/` and deploys by direct
+upload, with no Git provider integration. The browser path is the most robust:
+
+1. Open [Vercel Drop](https://vercel.com/drop).
+2. Upload `vercel/` or `dist/prizma-agent-stack-vercel-drop.zip`.
+3. Choose the team and project name, then select **Deploy**.
+
+The CLI remains available when `api.vercel.com` accepts the host network:
 
 ```bash
 npm --prefix vercel test

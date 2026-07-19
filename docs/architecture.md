@@ -82,8 +82,8 @@ from an independent controller.
 `vercel/` is a separately deployable, stateless HTTP control surface. It owns
 the public dashboard, secret-free demo discovery and pure JSON validation. It
 has no Docker socket, provider credentials, Clawbus registry or PTY authority.
-Deployments are created from the local directory with Vercel CLI; no Git
-provider integration is required.
+Deployments are created from the local `vercel/` directory by Vercel Drop or
+the Vercel CLI; no Git provider integration is required.
 
 ## Deployment boundary
 
