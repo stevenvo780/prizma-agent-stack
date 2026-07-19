@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+OPS_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 STACK_ROOT="$(cd "$OPS_DIR/.." && pwd)"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 STACK_IMAGE="prizma-agent-stack-runtime:local"
@@ -145,6 +146,7 @@ build_image() {
       || fail "refusing to overwrite foreign Docker image tag: $STACK_IMAGE"
   fi
   "$DOCKER_BIN" build \
+    --provenance=false \
     --file "$STACK_ROOT/docker/stack-runtime.Dockerfile" \
     --build-arg "PRIZMA_STACK_REVISION=$STACK_REVISION" \
     --build-arg "PRIZMA_STACK_INSTANCE=$STACK_INSTANCE" \

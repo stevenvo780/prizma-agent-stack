@@ -90,9 +90,33 @@ def test_bootstrap_is_valid_bash_and_resolves_secret_free_defaults(tmp_path: Pat
     assert "password" not in result.stdout.lower()
 
 
+def test_bootstrap_resolves_repository_root_when_invoked_through_symlink(
+    tmp_path: Path,
+) -> None:
+    installed_cli = tmp_path / "prizma-stack"
+    installed_cli.symlink_to(OPS_CLI)
+    env = {
+        **os.environ,
+        "PRIZMA_STACK_STATE_DIR": str(tmp_path / "stack-state"),
+        "AGENTCTL_BASE_DIR": str(tmp_path / "agents"),
+    }
+
+    result = subprocess.run(
+        [str(installed_cli), "config"],
+        check=True,
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+
+    assert "image=prizma-agent-stack-runtime:local" in result.stdout
+    assert f"state_dir={tmp_path / 'stack-state'}" in result.stdout
+
+
 def test_runtime_image_uses_the_project_clawbus_pin_and_copies_ops() -> None:
     dockerfile = (REPOSITORY / "docker/stack-runtime.Dockerfile").read_text(encoding="utf-8")
     project = (REPOSITORY / "pyproject.toml").read_text(encoding="utf-8")
+    bootstrap = OPS_CLI.read_text(encoding="utf-8")
     lock = yaml.safe_load((REPOSITORY / "versions.lock.yaml").read_text(encoding="utf-8"))
     clawbus_commit = lock["components"]["clawbus"]["commit"]
 
@@ -101,6 +125,8 @@ def test_runtime_image_uses_the_project_clawbus_pin_and_copies_ops() -> None:
     assert "COPY ops ./ops" in dockerfile
     assert "python -m pip install --no-cache-dir ." in dockerfile
     assert 'prizma-broker = "prizma_agent_stack.broker_cli:main"' in project
+    assert '"$DOCKER_BIN" build \\' in bootstrap
+    assert "--provenance=false" in bootstrap
 
 
 def test_stack_probe_proves_presence_and_real_message_route(tmp_path: Path) -> None:
