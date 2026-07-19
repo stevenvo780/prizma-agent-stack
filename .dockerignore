@@ -1,0 +1,17 @@
+.git
+.venv
+.runtime*
+build
+dist
+*.egg-info
+__pycache__
+.pytest_cache
+.env
+.env.*
+!.env.example
+*.token
+*.key
+*.pem
+credentials*
+settings.local.json
+vercel

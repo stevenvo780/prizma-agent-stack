@@ -6,6 +6,7 @@ components:
   ultimate-terminal:
     repository: https://github.com/stevenvo780/ultimate-terminal
     workerRelease: worker-v1.0.0
+    commit: b7f58c1cd68a8164eda888acc83817c46d5bd41d
   zeus:
     enabled: false
     note: Optional local DAG/TUI orchestrator; not required by the remote MVP.

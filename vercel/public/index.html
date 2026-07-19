@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Optional public mirror for the Prizma multi-agent stack">
+  <title>Prizma Agent Stack</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080b10;
+      --panel: rgba(20, 27, 38, .78);
+      --line: rgba(147, 179, 218, .16);
+      --muted: #91a0b4;
+      --text: #eff6ff;
+      --cyan: #5de4d0;
+      --blue: #71a8ff;
+      --amber: #ffc86b;
+      --red: #ff8292;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font: 15px/1.55 Inter, ui-sans-serif, system-ui, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 10% 0%, rgba(56, 119, 255, .17), transparent 34rem),
+        radial-gradient(circle at 90% 15%, rgba(28, 211, 178, .12), transparent 30rem),
+        var(--bg);
+    }
+    main { width: min(1120px, calc(100% - 32px)); margin: auto; padding: 64px 0 80px; }
+    header { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: end; margin-bottom: 42px; }
+    h1 { margin: 10px 0 12px; font-size: clamp(40px, 7vw, 78px); line-height: .95; letter-spacing: -.055em; }
+    h2 { margin: 0 0 18px; font-size: 18px; letter-spacing: -.01em; }
+    p { color: var(--muted); }
+    .eyebrow, .badge { text-transform: uppercase; letter-spacing: .14em; font-size: 11px; font-weight: 800; }
+    .eyebrow { color: var(--cyan); }
+    .badge { border: 1px solid var(--line); border-radius: 999px; padding: 8px 12px; color: var(--blue); background: rgba(49, 83, 138, .14); }
+    .lede { max-width: 720px; font-size: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
+    .card { border: 1px solid var(--line); border-radius: 20px; background: var(--panel); backdrop-filter: blur(18px); padding: 22px; }
+    .status { grid-column: span 4; min-height: 180px; }
+    .architecture { grid-column: span 8; }
+    .validator { grid-column: span 7; }
+    .commands { grid-column: span 5; }
+    .metric { font-size: 34px; font-weight: 750; letter-spacing: -.04em; }
+    .metric.ok { color: var(--cyan); }
+    .components { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .component { border: 1px solid var(--line); border-radius: 13px; padding: 13px; }
+    .component strong { display: block; margin-bottom: 3px; }
+    .component small { color: var(--muted); }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 18px var(--cyan); margin-right: 8px; }
+    .dot.unknown { background: var(--muted); box-shadow: none; }
+    textarea, pre {
+      width: 100%; margin: 0; border: 1px solid var(--line); border-radius: 13px;
+      background: #090d14; color: #cfe2ff; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    textarea { min-height: 260px; padding: 14px; resize: vertical; }
+    pre { padding: 14px; overflow: auto; white-space: pre-wrap; }
+    button { margin-top: 12px; border: 0; border-radius: 12px; padding: 11px 15px; font-weight: 800; cursor: pointer; background: var(--cyan); color: #07110f; }
+    .result { min-height: 25px; margin-top: 10px; color: var(--muted); }
+    .result.good { color: var(--cyan); } .result.bad { color: var(--red); }
+    .boundary { margin-top: 16px; padding: 14px 16px; border-left: 3px solid var(--amber); background: rgba(255, 200, 107, .07); color: #e8c990; }
+    footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 820px) {
+      header { grid-template-columns: 1fr; }
+      .status, .architecture, .validator, .commands { grid-column: 1 / -1; }
+      .components { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <div class="eyebrow">Optional Vercel mirror · direct upload</div>
+        <h1>Prizma<br>Agent Stack</h1>
+        <p class="lede">A public, read-only window into the contract that connects agent runtimes, Clawbus messaging and Ultimate Terminal.</p>
+      </div>
+      <div class="badge">No Git integration</div>
+    </header>
+
+    <section class="grid">
+      <article class="card status">
+        <h2>Public mirror</h2>
+        <div id="health" class="metric">Checking…</div>
+        <p id="health-detail">Loading deployment metadata.</p>
+      </article>
+      <article class="card architecture">
+        <h2>Runtime boundary</h2>
+        <div id="components" class="components"></div>
+        <div class="boundary">Vercel serves HTTP discovery and validation. Docker lifecycle, persistent Clawbus rooms and PTY Workers remain on a durable host.</div>
+      </article>
+
+      <article class="card validator">
+        <h2>Public spec validator</h2>
+        <textarea id="spec" spellcheck="false"></textarea>
+        <button id="validate">Validate JSON contract</button>
+        <div id="result" class="result">Secrets and host paths are intentionally rejected here.</div>
+      </article>
+      <article class="card commands">
+        <h2>Durable-host commands</h2>
+        <pre>ops/prizma-stack apply
+prizma-fleet --base-dir .runtime list
+prizma-fleet --base-dir .runtime doctor
+ops/prizma-stack probe
+
+# authenticated remote terminal
+prizma-terminal --host user@vps list</pre>
+        <p>The public API never executes these commands.</p>
+      </article>
+    </section>
+    <footer>Prizma Agent Stack v0.1.0 · The operational control plane lives on the VPS.</footer>
+  </main>
+  <script type="module">
+    const healthNode = document.querySelector('#health');
+    const detailNode = document.querySelector('#health-detail');
+    const componentsNode = document.querySelector('#components');
+    const specNode = document.querySelector('#spec');
+    const resultNode = document.querySelector('#result');
+
+    async function boot() {
+      try {
+        const [health, specs] = await Promise.all([
+          fetch('/api/health').then(r => r.json()),
+          fetch('/api/specs').then(r => r.json())
+        ]);
+        healthNode.textContent = health.ok ? 'Online' : 'Degraded';
+        healthNode.className = `metric ${health.ok ? 'ok' : ''}`;
+        detailNode.textContent = `${health.deployment.provider} · ${health.deployment.source} · v${health.version}`;
+        componentsNode.innerHTML = health.components.map(item => `
+          <div class="component"><strong><span class="dot ${item.state === 'online' ? '' : 'unknown'}"></span>${item.name}</strong><small>${item.role}<br>${item.location} · ${item.state}</small></div>
+        `).join('');
+        specNode.value = JSON.stringify(specs.specs[0], null, 2);
+      } catch (error) {
+        healthNode.textContent = 'Unavailable';
+        healthNode.className = 'metric';
+        detailNode.textContent = error.message;
+      }
+    }
+
+    document.querySelector('#validate').addEventListener('click', async () => {
+      resultNode.className = 'result';
+      try {
+        const payload = JSON.parse(specNode.value);
+        const response = await fetch('/api/validate', {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+        });
+        const result = await response.json();
+        resultNode.textContent = result.ok ? 'Valid public contract.' : result.errors.join(' · ');
+        resultNode.className = `result ${result.ok ? 'good' : 'bad'}`;
+      } catch (error) {
+        resultNode.textContent = `Invalid JSON: ${error.message}`;
+        resultNode.className = 'result bad';
+      }
+    });
+    boot();
+  </script>
+</body>
+</html>

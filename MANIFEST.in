@@ -1,0 +1,14 @@
+include LICENSE
+include README.md
+include SECURITY.md
+include versions.lock.yaml
+recursive-include contracts *.json
+recursive-include docs *.md
+recursive-include docker *.Dockerfile
+recursive-include specs *.yaml
+include ops/prizma-stack
+recursive-include ops *.py *.md
+recursive-include scripts *.sh
+recursive-include tests *.py
+recursive-include vercel *.html *.js *.json *.md
+global-exclude *.py[cod] __pycache__

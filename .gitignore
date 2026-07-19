@@ -16,4 +16,4 @@ rendered/
 dist/
 build/
 *.egg-info/
-
+.vercel/

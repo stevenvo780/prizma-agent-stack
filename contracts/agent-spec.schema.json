@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/stevenvo780/prizma-agent-stack/main/contracts/agent-spec.schema.json",
+  "title": "Prizma Agent Spec",
+  "description": "Public lifecycle contract consumed by agentctl.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "tenant", "agent", "runtime", "bus"],
+  "properties": {
+    "apiVersion": {
+      "const": "prizma.agent/v1"
+    },
+    "tenant": {
+      "$ref": "#/$defs/name"
+    },
+    "agent": {
+      "$ref": "#/$defs/name"
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter", "image", "command"],
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "enum": ["exec", "claude", "codex", "openclaw"]
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "network": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+        }
+      }
+    },
+    "bus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alias", "room", "url"],
+      "properties": {
+        "alias": {
+          "$ref": "#/$defs/name",
+          "description": "Must equal the top-level agent field; agentctl enforces this semantic constraint."
+        },
+        "room": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._-]{0,127}$"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^wss?://[^\\s]+$"
+        }
+      }
+    },
+    "ultimateTerminal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "workerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "nexusUrl": {
+          "type": "string",
+          "pattern": "^https?://[^\\s]+$"
+        },
+        "labels": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "description": "Secret name to absolute file path. Values never belong in the spec.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/absolutePath"
+      }
+    },
+    "doctor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "heartbeat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "maxAgeSeconds"],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/absolutePath"
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "ultimateTerminal": {
+            "properties": {"enabled": {"const": true}},
+            "required": ["enabled"]
+          }
+        },
+        "required": ["ultimateTerminal"]
+      },
+      "then": {
+        "properties": {
+          "ultimateTerminal": {
+            "required": ["workerName", "nexusUrl"]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/[^\\u0000]*$"
+    }
+  }
+}

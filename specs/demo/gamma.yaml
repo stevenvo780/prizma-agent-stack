@@ -1,0 +1,21 @@
+apiVersion: prizma.agent/v1
+tenant: demo
+agent: gamma
+runtime:
+  adapter: exec
+  image: prizma-agent-stack-runtime:local
+  command: ["prizma-demo-agent"]
+  network: prizma-stack-bus
+  env:
+    AGENT_ROLE: gamma
+bus:
+  alias: gamma
+  room: grp.demo
+  url: ws://prizma-stack-clawbus:18791
+ultimateTerminal:
+  enabled: false
+  workerName: demo-gamma
+doctor:
+  heartbeat:
+    path: /agent/state/heartbeat
+    maxAgeSeconds: 30

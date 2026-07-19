@@ -1,0 +1,337 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+OPS_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+STACK_ROOT="$(cd "$OPS_DIR/.." && pwd)"
+DOCKER_BIN="${DOCKER_BIN:-docker}"
+STACK_IMAGE="prizma-agent-stack-runtime:local"
+STACK_NETWORK="prizma-stack-bus"
+BROKER_CONTAINER="prizma-stack-clawbus"
+STACK_ROOM="grp.demo"
+CLAWBUS_COMMIT="1a899191922b8233ab821424f650ee2112347890"
+STACK_STATE_DIR="${PRIZMA_STACK_STATE_DIR:-$STACK_ROOT/.runtime/stack}"
+AGENT_BASE_DIR="${AGENTCTL_BASE_DIR:-$STACK_ROOT/.runtime}"
+if [[ "$STACK_STATE_DIR" != /* ]]; then
+  STACK_STATE_DIR="$STACK_ROOT/$STACK_STATE_DIR"
+fi
+if [[ "$AGENT_BASE_DIR" != /* ]]; then
+  AGENT_BASE_DIR="$STACK_ROOT/$AGENT_BASE_DIR"
+fi
+STACK_INSTANCE="${PRIZMA_STACK_INSTANCE:-$(printf '%s' "$STACK_STATE_DIR" | sha256sum | cut -c1-16)}"
+[[ "$STACK_INSTANCE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ ]] \
+  || { echo "prizma-stack: invalid PRIZMA_STACK_INSTANCE" >&2; exit 2; }
+STACK_REVISION="$({
+  find "$STACK_ROOT/src/prizma_agent_stack" "$STACK_ROOT/ops" -type f -name '*.py' -print0
+  printf '%s\0' "$STACK_ROOT/pyproject.toml" "$STACK_ROOT/versions.lock.yaml" \
+    "$STACK_ROOT/docker/stack-runtime.Dockerfile"
+} | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+BROKER_STATE_DIR="$STACK_STATE_DIR/clawbus"
+STACK_LABEL="io.prizma.stack"
+CONTROL_VALUE="control-plane"
+INSTANCE_LABEL="io.prizma.instance"
+
+fail() {
+  echo "prizma-stack: $*" >&2
+  exit 2
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ops/prizma-stack COMMAND
+
+Commands:
+  config   print the resolved, secret-free stack configuration
+  build    build the pinned local runtime image
+  up       create/reconcile the network and persistent Clawbus broker
+  apply    run up, reconcile all demo agent specs, and prove communication
+  probe    prove presence and alpha -> beta -> alpha messaging
+  doctor   verify broker ownership, agent health, and communication
+  status   show the broker and the three demo agent states
+  down     stop only the owned demo agents and broker; preserve state/network
+EOF
+}
+
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
+}
+
+agentctl_bin() {
+  if [[ -n "${AGENTCTL_BIN:-}" ]]; then
+    printf '%s\n' "$AGENTCTL_BIN"
+  elif [[ -x "$STACK_ROOT/.venv/bin/agentctl" ]]; then
+    printf '%s\n' "$STACK_ROOT/.venv/bin/agentctl"
+  else
+    command -v agentctl || fail "agentctl is not installed"
+  fi
+}
+
+run_fleet() {
+  if [[ -n "${FLEETCTL_BIN:-}" ]]; then
+    "$FLEETCTL_BIN" "$@"
+  elif [[ -x "$STACK_ROOT/.venv/bin/prizma-fleet" ]]; then
+    "$STACK_ROOT/.venv/bin/prizma-fleet" "$@"
+  elif command -v prizma-fleet >/dev/null 2>&1; then
+    prizma-fleet "$@"
+  elif [[ -x "$STACK_ROOT/.venv/bin/python" ]]; then
+    "$STACK_ROOT/.venv/bin/python" -m prizma_agent_stack.fleetctl "$@"
+  else
+    python3 -m prizma_agent_stack.fleetctl "$@"
+  fi
+}
+
+owned_label() {
+  "$DOCKER_BIN" inspect --format "{{ index .Config.Labels \"$STACK_LABEL\" }}" "$1" 2>/dev/null || true
+}
+
+network_owned_label() {
+  "$DOCKER_BIN" network inspect --format "{{ index .Labels \"$STACK_LABEL\" }}" "$1" 2>/dev/null || true
+}
+
+owned_instance_label() {
+  "$DOCKER_BIN" inspect --format "{{ index .Config.Labels \"$INSTANCE_LABEL\" }}" "$1" 2>/dev/null || true
+}
+
+network_instance_label() {
+  "$DOCKER_BIN" network inspect --format "{{ index .Labels \"$INSTANCE_LABEL\" }}" "$1" 2>/dev/null || true
+}
+
+acquire_stack_lock() {
+  require_command flock
+  mkdir -p "$STACK_STATE_DIR"
+  exec 9>"$STACK_STATE_DIR/operation.lock"
+  flock -n 9 || fail "another stack operation is already running"
+}
+
+acquire_fleet_lock() {
+  mkdir -p "$AGENT_BASE_DIR/.fleet"
+  exec 8>"$AGENT_BASE_DIR/.fleet/operation.lock"
+  flock -n 8 || fail "another fleet operation is already running"
+}
+
+ensure_network() {
+  if "$DOCKER_BIN" network inspect "$STACK_NETWORK" >/dev/null 2>&1; then
+    [[ "$(network_owned_label "$STACK_NETWORK")" == "$CONTROL_VALUE" \
+      && "$(network_instance_label "$STACK_NETWORK")" == "$STACK_INSTANCE" ]] \
+      || fail "refusing to use foreign Docker network: $STACK_NETWORK"
+    return
+  fi
+  "$DOCKER_BIN" network create \
+    --label "$STACK_LABEL=$CONTROL_VALUE" \
+    --label "$INSTANCE_LABEL=$STACK_INSTANCE" \
+    --label "io.prizma.component=clawbus-network" \
+    "$STACK_NETWORK" >/dev/null
+}
+
+verify_image_owned() {
+  local image_owner image_clawbus image_revision image_instance
+  image_owner="$($DOCKER_BIN image inspect --format '{{ index .Config.Labels "io.prizma.image" }}' "$STACK_IMAGE" 2>/dev/null || true)"
+  image_clawbus="$($DOCKER_BIN image inspect --format '{{ index .Config.Labels "io.prizma.clawbus-commit" }}' "$STACK_IMAGE" 2>/dev/null || true)"
+  image_revision="$($DOCKER_BIN image inspect --format '{{ index .Config.Labels "io.prizma.stack-revision" }}' "$STACK_IMAGE" 2>/dev/null || true)"
+  image_instance="$($DOCKER_BIN image inspect --format '{{ index .Config.Labels "io.prizma.instance" }}' "$STACK_IMAGE" 2>/dev/null || true)"
+  [[ "$image_owner" == "stack-runtime" \
+    && "$image_clawbus" == "$CLAWBUS_COMMIT" \
+    && "$image_revision" == "$STACK_REVISION" \
+    && "$image_instance" == "$STACK_INSTANCE" ]] \
+    || fail "runtime image provenance does not match this stack instance: $STACK_IMAGE"
+}
+
+build_image() {
+  require_command "$DOCKER_BIN"
+  if "$DOCKER_BIN" image inspect "$STACK_IMAGE" >/dev/null 2>&1; then
+    local image_owner image_instance
+    image_owner="$($DOCKER_BIN image inspect --format '{{ index .Config.Labels "io.prizma.image" }}' "$STACK_IMAGE")"
+    image_instance="$($DOCKER_BIN image inspect --format '{{ index .Config.Labels "io.prizma.instance" }}' "$STACK_IMAGE")"
+    [[ "$image_owner" == "stack-runtime" && "$image_instance" == "$STACK_INSTANCE" ]] \
+      || fail "refusing to overwrite foreign Docker image tag: $STACK_IMAGE"
+  fi
+  "$DOCKER_BIN" build \
+    --provenance=false \
+    --file "$STACK_ROOT/docker/stack-runtime.Dockerfile" \
+    --build-arg "PRIZMA_STACK_REVISION=$STACK_REVISION" \
+    --build-arg "PRIZMA_STACK_INSTANCE=$STACK_INSTANCE" \
+    --tag "$STACK_IMAGE" \
+    "$STACK_ROOT"
+  verify_image_owned
+}
+
+wait_for_broker() {
+  local attempt
+  for attempt in $(seq 1 30); do
+    if "$DOCKER_BIN" exec "$BROKER_CONTAINER" python -c \
+      'import socket; s=socket.create_connection(("127.0.0.1", 18791), 1); s.close()' \
+      >/dev/null 2>&1; then
+      return
+    fi
+    sleep 1
+  done
+  "$DOCKER_BIN" logs --tail 50 "$BROKER_CONTAINER" >&2 || true
+  fail "Clawbus broker did not become reachable"
+}
+
+ensure_broker() {
+  mkdir -p "$BROKER_STATE_DIR"
+  local desired_image_id current_image_id current_rooms current_network current_state_dir
+  desired_image_id="$($DOCKER_BIN image inspect --format '{{.Id}}' "$STACK_IMAGE")"
+  if "$DOCKER_BIN" inspect "$BROKER_CONTAINER" >/dev/null 2>&1; then
+    [[ "$(owned_label "$BROKER_CONTAINER")" == "$CONTROL_VALUE" \
+      && "$(owned_instance_label "$BROKER_CONTAINER")" == "$STACK_INSTANCE" ]] \
+      || fail "refusing to replace foreign Docker container: $BROKER_CONTAINER"
+    current_image_id="$($DOCKER_BIN inspect --format '{{.Image}}' "$BROKER_CONTAINER")"
+    current_rooms="$($DOCKER_BIN inspect --format '{{ index .Config.Labels "io.prizma.rooms" }}' "$BROKER_CONTAINER")"
+    current_network="$($DOCKER_BIN inspect --format '{{ index .Config.Labels "io.prizma.network" }}' "$BROKER_CONTAINER")"
+    current_state_dir="$($DOCKER_BIN inspect --format '{{ index .Config.Labels "io.prizma.state-dir" }}' "$BROKER_CONTAINER")"
+    if [[ "$current_image_id" != "$desired_image_id" \
+      || "$current_rooms" != "$STACK_ROOM" \
+      || "$current_network" != "$STACK_NETWORK" \
+      || "$current_state_dir" != "$BROKER_STATE_DIR" ]]; then
+      "$DOCKER_BIN" rm -f "$BROKER_CONTAINER" >/dev/null
+    elif [[ "$($DOCKER_BIN inspect --format '{{.State.Running}}' "$BROKER_CONTAINER")" != "true" ]]; then
+      "$DOCKER_BIN" start "$BROKER_CONTAINER" >/dev/null
+      wait_for_broker
+      return
+    else
+      wait_for_broker
+      return
+    fi
+  fi
+
+  "$DOCKER_BIN" run -d \
+    --name "$BROKER_CONTAINER" \
+    --restart unless-stopped \
+    --network "$STACK_NETWORK" \
+    --label "$STACK_LABEL=$CONTROL_VALUE" \
+    --label "$INSTANCE_LABEL=$STACK_INSTANCE" \
+    --label "io.prizma.component=clawbus" \
+    --label "io.prizma.rooms=$STACK_ROOM" \
+    --label "io.prizma.network=$STACK_NETWORK" \
+    --label "io.prizma.state-dir=$BROKER_STATE_DIR" \
+    --mount "type=bind,src=$BROKER_STATE_DIR,dst=/var/lib/clawbus" \
+    "$STACK_IMAGE" \
+    prizma-broker \
+    --state-dir /var/lib/clawbus \
+    --room "$STACK_ROOM" >/dev/null
+  wait_for_broker
+}
+
+run_up() {
+  require_command "$DOCKER_BIN"
+  "$DOCKER_BIN" info >/dev/null
+  if [[ "${PRIZMA_STACK_SKIP_BUILD:-0}" != "1" ]]; then
+    build_image
+  else
+    "$DOCKER_BIN" image inspect "$STACK_IMAGE" >/dev/null 2>&1 \
+      || fail "runtime image is missing while PRIZMA_STACK_SKIP_BUILD=1: $STACK_IMAGE"
+    verify_image_owned
+  fi
+  ensure_network
+  ensure_broker
+  echo "prizma-stack: broker ready on Docker network $STACK_NETWORK"
+}
+
+run_probe() {
+  [[ "$(owned_label "$BROKER_CONTAINER")" == "$CONTROL_VALUE" \
+    && "$(owned_instance_label "$BROKER_CONTAINER")" == "$STACK_INSTANCE" ]] \
+    || fail "owned broker is not available: $BROKER_CONTAINER"
+  "$DOCKER_BIN" exec "$BROKER_CONTAINER" \
+    python /opt/prizma-agent-stack/ops/stack_probe.py \
+    --url ws://127.0.0.1:18791 \
+    --room "$STACK_ROOM" \
+    --participants alpha,beta,gamma
+}
+
+run_apply() {
+  run_up
+  run_fleet --base-dir "$AGENT_BASE_DIR" apply "$STACK_ROOT/specs/demo" --replace
+
+  local attempt
+  for attempt in $(seq 1 20); do
+    if run_fleet --base-dir "$AGENT_BASE_DIR" doctor >/dev/null && run_probe; then
+      run_fleet --base-dir "$AGENT_BASE_DIR" doctor
+      echo "prizma-stack: demo fleet is ready and communicating"
+      return
+    fi
+    sleep 1
+  done
+  run_fleet --base-dir "$AGENT_BASE_DIR" doctor || true
+  fail "demo agents did not complete the communication probe"
+}
+
+run_doctor() {
+  [[ "$(owned_label "$BROKER_CONTAINER")" == "$CONTROL_VALUE" \
+    && "$(owned_instance_label "$BROKER_CONTAINER")" == "$STACK_INSTANCE" ]] \
+    || fail "owned broker is not available: $BROKER_CONTAINER"
+  wait_for_broker
+  run_fleet --base-dir "$AGENT_BASE_DIR" doctor
+  run_probe
+}
+
+run_status() {
+  require_command "$DOCKER_BIN"
+  if "$DOCKER_BIN" inspect "$BROKER_CONTAINER" >/dev/null 2>&1; then
+    [[ "$(owned_label "$BROKER_CONTAINER")" == "$CONTROL_VALUE" \
+      && "$(owned_instance_label "$BROKER_CONTAINER")" == "$STACK_INSTANCE" ]] \
+      || fail "refusing to inspect foreign Docker container: $BROKER_CONTAINER"
+    "$DOCKER_BIN" inspect --format \
+      'broker {{.Name}} status={{.State.Status}} image={{.Config.Image}}' \
+      "$BROKER_CONTAINER"
+  else
+    echo "broker $BROKER_CONTAINER status=missing"
+  fi
+  run_fleet --base-dir "$AGENT_BASE_DIR" list
+}
+
+run_down() {
+  local ctl spec
+  if "$DOCKER_BIN" inspect "$BROKER_CONTAINER" >/dev/null 2>&1; then
+    [[ "$(owned_label "$BROKER_CONTAINER")" == "$CONTROL_VALUE" \
+      && "$(owned_instance_label "$BROKER_CONTAINER")" == "$STACK_INSTANCE" ]] \
+      || fail "refusing to stop foreign Docker container: $BROKER_CONTAINER"
+  elif "$DOCKER_BIN" network inspect "$STACK_NETWORK" >/dev/null 2>&1; then
+    [[ "$(network_owned_label "$STACK_NETWORK")" == "$CONTROL_VALUE" \
+      && "$(network_instance_label "$STACK_NETWORK")" == "$STACK_INSTANCE" ]] \
+      || fail "refusing to stop agents associated with foreign network: $STACK_NETWORK"
+  fi
+  ctl="$(agentctl_bin)"
+  for spec in "$STACK_ROOT"/specs/demo/*.yaml; do
+    "$ctl" --base-dir "$AGENT_BASE_DIR" stop "$spec"
+  done
+  if "$DOCKER_BIN" inspect "$BROKER_CONTAINER" >/dev/null 2>&1; then
+    if [[ "$($DOCKER_BIN inspect --format '{{.State.Running}}' "$BROKER_CONTAINER")" == "true" ]]; then
+      "$DOCKER_BIN" stop "$BROKER_CONTAINER" >/dev/null
+    fi
+  fi
+  echo "prizma-stack: owned services stopped; state and network preserved"
+}
+
+print_config() {
+  printf 'root=%s\n' "$STACK_ROOT"
+  printf 'image=%s\n' "$STACK_IMAGE"
+  printf 'network=%s\n' "$STACK_NETWORK"
+  printf 'broker=%s\n' "$BROKER_CONTAINER"
+  printf 'room=%s\n' "$STACK_ROOM"
+  printf 'instance=%s\n' "$STACK_INSTANCE"
+  printf 'revision=%s\n' "$STACK_REVISION"
+  printf 'state_dir=%s\n' "$STACK_STATE_DIR"
+  printf 'agent_base_dir=%s\n' "$AGENT_BASE_DIR"
+}
+
+case "${1:-}" in
+  build|up|apply|down) acquire_stack_lock ;;
+esac
+if [[ "${1:-}" == "down" ]]; then
+  acquire_fleet_lock
+fi
+
+case "${1:-}" in
+  config) print_config ;;
+  build) build_image ;;
+  up) run_up ;;
+  apply) run_apply ;;
+  probe) run_probe ;;
+  doctor) run_doctor ;;
+  status) run_status ;;
+  down) run_down ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
