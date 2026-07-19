@@ -1,19 +1,33 @@
 # Quickstart
 
-## 1. Install
+## 1. Install on the VPS
 
-Use Python 3.12 and install the project plus its development tools.
+Use Python 3.12, Git and Docker on the durable VPS. Log in with the dedicated
+Unix account that will own the agent specs, runtime directories and Docker
+operations, then install the project:
 
 ```bash
+cd /path/to/prizma-agent-stack
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e '.[dev]'
+docker version
+agentctl --help
+prizma-terminal --help
 ```
 
 Docker is required for `spawn`, `status`, `doctor`, and `stop`. The read-only
 `validate` and `render` commands and the in-process E2E smoke do not require a
 live Clawbus or Ultimate Terminal deployment.
+
+Run `agentctl` on this VPS rather than pointing a workstation CLI at a remote
+Docker socket. Docker bind paths are resolved by the daemon, so spec, workspace
+and secret-file paths must be VPS-local. Install the same Python package on the
+operator workstation to obtain `prizma-terminal`; its remote operations cross
+the boundary through SSH. Ensure the VPS console script is on the dedicated
+account's non-interactive SSH `PATH`, not only in an activated interactive
+virtual environment.
 
 ## 2. Validate and render
 
@@ -66,7 +80,7 @@ is never touched.
 agentctl --base-dir "$PRIZMA_DEMO_BASE" spawn specs/demo/alpha.yaml --replace
 ```
 
-## 4. E2E smoke
+## 4. Local and Docker smoke on the VPS
 
 The packaged transport smoke starts an ephemeral in-process Clawbus broker and
 exercises the `alpha`, `beta`, and `gamma` participant path. It does not use
@@ -100,14 +114,31 @@ npm --prefix vercel test
 npm --prefix vercel run check
 ```
 
-Deploy the public control surface without connecting a Git provider:
+From the operator workstation, verify the SSH terminal path after at least one
+runtime has been spawned:
+
+```bash
+prizma-terminal --host user@vps list
+prizma-terminal --host user@vps shell tenant/agent
+```
+
+Replace both placeholders with the dedicated SSH destination and the runtime
+identity returned by `list`. Exit the shell normally, then confirm on the VPS
+that `agentctl status` and `agentctl doctor` still report the expected runtime.
+The full checklist and SSH setup are in
+[remote terminal operations](remote-terminal.md).
+
+Optionally deploy the Vercel mirror/demo without connecting a Git provider:
 
 ```bash
 npx vercel@latest --cwd vercel link --yes
 npx vercel@latest --cwd vercel deploy --prod
 ```
 
-## 5. Real integrations
+This deployment is not a control-plane prerequisite and receives no SSH,
+Docker, Clawbus or Nexus authority.
+
+## 5. Real integrations on the VPS
 
 To connect a real agent, start from a demo spec and change metadata
 deliberately:

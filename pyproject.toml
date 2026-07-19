@@ -33,6 +33,8 @@ agentctl = "prizma_agent_stack.agentctl:main"
 prizma-agent-smoke = "prizma_agent_stack.smoke:main"
 prizma-agent-docker-smoke = "prizma_agent_stack.docker_smoke:main"
 prizma-demo-agent = "prizma_agent_stack.demo_agent:main"
+prizma-terminal = "prizma_agent_stack.terminal_cli:main"
+prizma-terminal-gateway = "prizma_agent_stack.terminal_gateway:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

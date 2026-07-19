@@ -51,6 +51,7 @@
     .component strong { display: block; margin-bottom: 3px; }
     .component small { color: var(--muted); }
     .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 18px var(--cyan); margin-right: 8px; }
+    .dot.unknown { background: var(--muted); box-shadow: none; }
     textarea, pre {
       width: 100%; margin: 0; border: 1px solid var(--line); border-radius: 13px;
       background: #090d14; color: #cfe2ff; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -73,7 +74,7 @@
   <main>
     <header>
       <div>
-        <div class="eyebrow">Vercel control surface · direct upload</div>
+        <div class="eyebrow">Optional Vercel mirror · direct upload</div>
         <h1>Prizma<br>Agent Stack</h1>
         <p class="lede">A public, read-only window into the contract that connects agent runtimes, Clawbus messaging and Ultimate Terminal.</p>
       </div>
@@ -82,7 +83,7 @@
 
     <section class="grid">
       <article class="card status">
-        <h2>Control surface</h2>
+        <h2>Public mirror</h2>
         <div id="health" class="metric">Checking…</div>
         <p id="health-detail">Loading deployment metadata.</p>
       </article>
@@ -110,7 +111,7 @@ prizma-agent-docker-smoke \
         <p>The public API never executes these commands.</p>
       </article>
     </section>
-    <footer>Prizma Agent Stack v0.1.0 · Vercel is the control surface, not the container host.</footer>
+    <footer>Prizma Agent Stack v0.1.0 · The operational control plane lives on the VPS.</footer>
   </main>
   <script type="module">
     const healthNode = document.querySelector('#health');
@@ -129,7 +130,7 @@ prizma-agent-docker-smoke \
         healthNode.className = `metric ${health.ok ? 'ok' : ''}`;
         detailNode.textContent = `${health.deployment.provider} · ${health.deployment.source} · v${health.version}`;
         componentsNode.innerHTML = health.components.map(item => `
-          <div class="component"><strong><span class="dot"></span>${item.name}</strong><small>${item.role}<br>${item.location}</small></div>
+          <div class="component"><strong><span class="dot ${item.state === 'online' ? '' : 'unknown'}"></span>${item.name}</strong><small>${item.role}<br>${item.location} · ${item.state}</small></div>
         `).join('');
         specNode.value = JSON.stringify(specs.specs[0], null, 2);
       } catch (error) {

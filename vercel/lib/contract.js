@@ -2,7 +2,7 @@ export const STACK_VERSION = "0.1.0";
 
 export const components = [
   {
-    name: "Vercel Control Surface",
+    name: "Vercel Mirror/Demo",
     role: "Public dashboard, contract discovery and pure validation",
     state: "online",
     location: "vercel"
@@ -10,19 +10,19 @@ export const components = [
   {
     name: "agentctl",
     role: "Desired-state Docker lifecycle and credential-file bridge",
-    state: "ready",
+    state: "not-observed",
     location: "durable-host"
   },
   {
     name: "Clawbus",
     role: "Agent messages, presence and delegation metadata",
-    state: "external",
+    state: "not-observed",
     location: "durable-host"
   },
   {
     name: "Ultimate Terminal",
     role: "Browser terminal, Nexus relay and Worker PTY transport",
-    state: "external",
+    state: "not-observed",
     location: "durable-host"
   }
 ];

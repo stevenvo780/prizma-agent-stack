@@ -1,11 +1,16 @@
 # Prizma Agent Stack
 
 Prizma Agent Stack is the integration layer for a small, functional agent
-fleet. It keeps four responsibilities separate:
+fleet. The supported deployment model is VPS-first: the control-plane commands,
+Docker daemon, agent files and long-running relays live on one durable VPS, and
+operators reach that host over SSH. It keeps five responsibilities separate:
 
-- **Ultimate Terminal** provides the browser UI and remote PTY transport.
+- **`prizma-terminal`** is the operator-side SSH client for listing runtimes and
+  opening a shell on the VPS.
 - **Clawbus** provides messaging, presence and delegation metadata between agents.
 - **`agentctl`** validates agent specs and manages their Docker runtime.
+- **Ultimate Terminal** optionally provides a browser UI and Nexus/Worker PTY
+  transport from the same VPS.
 - **Zeus** is an optional local DAG/TUI orchestrator; it is not required by the
   remote MVP.
 
@@ -17,24 +22,27 @@ provider credentials.
 
 ```mermaid
 flowchart LR
-    Human[Operator] --> UI[Ultimate Terminal Client]
-    UI <--> Nexus[Ultimate Terminal Nexus]
-    Nexus <--> Worker[Ultimate Terminal Worker]
-    Worker --> PTY[Agent PTY / shell]
+    Human[Operator workstation] --> CLI[prizma-terminal]
+    CLI -->|SSH| SSH[VPS SSH service]
 
-    Human --> CLI[agentctl]
-    CLI --> Spec[Agent spec]
-    CLI --> Docker[Docker Engine]
-    Docker --> Runtime[Agent runtime]
+    subgraph VPS[Durable VPS: control plane and runtime]
+      SSH --> Control[agentctl / terminal remote command]
+      Control --> Spec[Agent specs and host paths]
+      Control --> Docker[Docker daemon]
+      Docker --> Runtime[Agent runtimes]
+      Runtime <--> Bus[Clawbus broker]
+      Nexus[Ultimate Terminal Nexus, optional] <--> Worker[Worker / PTY, optional]
+      Worker --> Runtime
+    end
 
-    Runtime <--> Bus[Clawbus broker]
-    PTY --> Runtime
-    Zeus[Zeus, optional local DAG/TUI] -. invokes .-> Runtime
-    Zeus -. coordinates through adapters .-> Bus
+    Browser[Browser, optional] <--> Nexus
+    Vercel[Vercel mirror/demo, optional] -. no control authority .-> Human
+    Zeus[Zeus, optional local DAG/TUI] -. coordinates .-> Bus
 ```
 
 See [architecture](docs/architecture.md), [quickstart](docs/quickstart.md),
-and [honest limits](docs/limitations.md) for the complete boundary.
+[remote terminal operations](docs/remote-terminal.md), and
+[honest limits](docs/limitations.md) for the complete boundary.
 
 ## Quickstart
 
@@ -70,10 +78,25 @@ For the live `spawn → status → doctor → stop` path, use the commands in
 Managed configuration drift is reported and can be reconciled explicitly with
 `agentctl spawn SPEC --replace`.
 
-## Vercel control surface
+Install this package on both the operator workstation and the VPS, then use the
+SSH-facing terminal client from the workstation:
 
-The public web surface is isolated under `vercel/` and deploys by direct
-upload, with no Git provider integration. The browser path is the most robust:
+```bash
+prizma-terminal --host user@vps list
+prizma-terminal --host user@vps shell tenant/agent
+```
+
+`user@vps` and `tenant/agent` are placeholders, not provisioned identities.
+The SSH account must be a dedicated VPS account authorized to operate this
+fleet. See [remote terminal operations](docs/remote-terminal.md) for host-key,
+SSH-agent, installation and manual-smoke guidance.
+
+## Optional Vercel mirror/demo
+
+The public web surface under `vercel/` is optional. It mirrors secret-free demo
+specs and performs stateless contract validation, but it is not part of the
+control plane and is not required to list, start, inspect or enter agents. It
+deploys by direct upload with no Git provider integration. The browser path is:
 
 1. Open [Vercel Drop](https://vercel.com/drop).
 2. Upload `vercel/` or `dist/prizma-agent-stack-vercel-drop.zip`.
@@ -88,9 +111,9 @@ npx vercel@latest --cwd vercel link --yes
 npx vercel@latest --cwd vercel deploy --prod
 ```
 
-Vercel hosts the dashboard, secret-free demo specs and pure contract
-validation. It does not receive Docker authority or provider credentials;
-`agentctl`, Clawbus, Nexus and Workers remain on a durable host.
+Vercel never receives SSH access, Docker authority, provider credentials,
+Clawbus membership or Nexus/PTY authority. `prizma-terminal`, `agentctl`,
+Clawbus, Nexus and Workers remain anchored to the durable VPS.
 
 ## Agent spec
 
@@ -148,11 +171,12 @@ remote terminal. In particular:
 
 ## Status
 
-This is an MVP integration layer, not a hosted multi-tenant service. Local
-Docker lifecycle, transport smoke, and a three-container agent round trip are
-in scope. Vercel is the public stateless control surface. Billing, durable
-distributed workflow ownership, cross-host failover, credential brokering, and
-production hardening are not claimed.
+This is an MVP integration layer, not a hosted multi-tenant service. A
+single-VPS Docker lifecycle, SSH operator path, transport smoke, and a
+three-container agent round trip are in scope. Vercel is only an optional
+stateless mirror/demo. Billing, durable distributed workflow ownership,
+cross-host failover, credential brokering, and production hardening are not
+claimed.
 
 ## License
 

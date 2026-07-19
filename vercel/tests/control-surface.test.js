@@ -14,7 +14,7 @@ function response() {
   };
 }
 
-test("health exposes the Vercel boundary without Git integration", () => {
+test("health exposes only the optional Vercel mirror", () => {
   const res = response();
   health({method: "GET"}, res);
   assert.equal(res.statusCode, 200);
@@ -22,7 +22,10 @@ test("health exposes the Vercel boundary without Git integration", () => {
   assert.equal(res.body.deployment.provider, "vercel");
   assert.equal(res.body.deployment.source, "direct-upload");
   assert.equal(res.body.deployment.gitIntegration, false);
+  assert.equal(res.body.scope, "vercel-only");
+  assert.equal(res.body.fleetObserved, false);
   assert.equal(res.body.runtimeBoundary.docker, "external-durable-host");
+  assert.equal(res.body.components.find(item => item.name === "agentctl").state, "not-observed");
 });
 
 test("public demos validate and contain no secret fields", () => {

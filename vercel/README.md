@@ -1,8 +1,9 @@
-# Vercel control surface
+# Optional Vercel mirror/demo
 
 This subproject is deployed directly from the local workspace. It has no Git
 provider integration and no authority to execute Docker or read credential
-files.
+files. It is not part of the operational control plane; remote terminal and
+fleet operations go through SSH to the durable VPS.
 
 ## Browser deployment (no Git and no CLI)
 

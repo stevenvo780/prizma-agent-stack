@@ -5,7 +5,7 @@ in-process Clawbus transport path. It documents how three independent
 components fit together. It does not claim the following:
 
 - production-ready multi-tenant isolation;
-- a hosted control plane or billing system;
+- a hosted or Vercel-backed control plane or billing system;
 - distributed workflow ownership, leases, or cross-host failover;
 - automatic credential provisioning, rotation, escrow, or quota brokering;
 - persistence of Ultimate Terminal PTY sessions across Nexus restarts;
@@ -32,6 +32,16 @@ The generated credential bridge requires `/bin/sh` in images that declare
 Vercel is not the durable Docker host. Its deployment contains only the public
 dashboard and stateless HTTP validation/discovery APIs. Long-lived agent
 containers, PTYs, broker rooms, heartbeats and filesystem state remain external.
+It is optional and is not on the SSH, `agentctl`, Clawbus or Nexus control
+path.
+
+The supported deployment shape is one VPS. `prizma-terminal` does not provide
+cross-host discovery, failover, file synchronization or credential brokering.
+SSH authorization grants operational access to the dedicated VPS account, and
+Docker access may be equivalent to host-root authority depending on the daemon
+configuration. The included `prizma-terminal-gateway` limits a terminal-only
+SSH key to `list` and `shell`, but account creation, public-key installation,
+sshd policy and revocation remain VPS provisioning responsibilities.
 
 Before production use, add image signing/SBOM checks, network default-deny,
 resource limits, read-only filesystems, per-tenant identities, backup/restore
