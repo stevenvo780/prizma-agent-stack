@@ -96,6 +96,12 @@ Docker, provider credentials, or external services:
 prizma-agent-smoke
 ```
 
+`prizma-demo-agent` itself fails closed: it requires `CLAWBUS_AUTH` or a
+readable, non-empty `CLAWBUS_AUTH_FILE`. For an isolated local-only broker, the
+legacy alias-as-token behavior can be enabled explicitly with
+`PRIZMA_ALLOW_INSECURE_ALIAS_AUTH=1`; never set that flag for a shared or
+network-accessible broker.
+
 For the full Linux Docker path, build the demo runtime and run the container
 smoke. It starts an in-process broker on the host, creates an ephemeral auth
 file, deploys three containers through `agentctl --network host`, verifies the

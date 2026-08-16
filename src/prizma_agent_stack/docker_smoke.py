@@ -154,7 +154,6 @@ async def run_docker_smoke(image: str, spec_dir: Path) -> dict[str, Any]:
                 spec["runtime"]["image"] = image
                 spec["runtime"]["network"] = "host"
                 spec["runtime"]["command"] = ["prizma-demo-agent"]
-                spec["runtime"]["env"]["PRIZMA_REQUIRE_AUTH_FILE"] = "1"
                 spec["bus"]["url"] = host_url
                 spec["secrets"] = {"clawbus-auth": str(auth_file)}
                 name = container_name(spec)

@@ -17,6 +17,43 @@ import websockets
 LOG = logging.getLogger("prizma.demo-agent")
 
 
+def _resolve_auth(alias: str) -> str:
+    """Return an explicit Clawbus credential, failing closed by default."""
+    auth = os.environ.get("CLAWBUS_AUTH", "").strip()
+    auth_file = os.environ.get("CLAWBUS_AUTH_FILE", "").strip()
+    allow_alias_auth = os.environ.get("PRIZMA_ALLOW_INSECURE_ALIAS_AUTH") == "1"
+
+    if not auth and auth_file:
+        try:
+            auth = Path(auth_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise RuntimeError(
+                f"CLAWBUS_AUTH_FILE could not be read: {auth_file}"
+            ) from exc
+        if not auth:
+            raise RuntimeError(f"CLAWBUS_AUTH_FILE is empty: {auth_file}")
+
+    if auth:
+        if auth == alias and not allow_alias_auth:
+            raise RuntimeError(
+                "Clawbus credential must not equal the public alias; "
+                "set PRIZMA_ALLOW_INSECURE_ALIAS_AUTH=1 only for an isolated local demo"
+            )
+        return auth
+
+    if allow_alias_auth:
+        LOG.warning(
+            "INSECURE local demo auth enabled: using public alias %r as credential",
+            alias,
+        )
+        return alias
+
+    raise RuntimeError(
+        "Clawbus credential required: set CLAWBUS_AUTH or CLAWBUS_AUTH_FILE; "
+        "public alias authentication is disabled by default"
+    )
+
+
 def response_for(alias: str, message: Message) -> Message | None:
     """Return the next hop for a targeted demo message, or None."""
     if message.from_ == alias:
@@ -136,9 +173,7 @@ async def run() -> None:
     alias = os.environ["CLAWBUS_AGENT"]
     room = os.environ["CLAWBUS_ROOM"]
     broker_url = os.environ["CLAWBUS_BROKER_URL"]
-    if os.environ.get("PRIZMA_REQUIRE_AUTH_FILE") == "1" and "CLAWBUS_AUTH" not in os.environ:
-        raise RuntimeError("CLAWBUS_AUTH was not loaded from the mounted credential file")
-    auth = os.environ.get("CLAWBUS_AUTH", alias)
+    auth = _resolve_auth(alias)
     heartbeat_path = os.environ.get("PRIZMA_HEARTBEAT_PATH")
     heartbeat_seconds = float(os.environ.get("PRIZMA_HEARTBEAT_SECONDS", "10"))
     if not 0.1 <= heartbeat_seconds <= 300:
